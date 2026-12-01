@@ -11,12 +11,21 @@ around each segment, the display in a black round window in a silver bezel.
     frame = render_frame("127.3", rng=np.random.default_rng(1), jitter=True)
 
 FakeCamera stands in for the webcam (src/drivers/webcam.py) when SINDIE_SIMULATE is set: the meter shows
-the beam landing on the sample, the simulated beam of src/sim/smu.py while the Faraday cup is out of
-the beam path, plus a small leakage current, across the meter's resistor. Like the meter it updates 2.5
-times a second, and now and then a frame catches it updating.
+the current on the sample (SimStage, from the simulated beam of src/sim/smu.py), plus a small leakage
+current, across the meter's resistor. Like the meter it updates 2.5 times a second, and now and then a
+frame catches it updating.
+
+SimStage is the sample stage: where the operator last said it is (the spot plan's steps, or the panel's
+Inserted / Retracted), its bias, and what the meter then reads: the beam while the stage is in, the flood of
+secondary electrons a biased stage collects (as much again as the beam, a little even retracted), and the
+bias's leakage, which overshoots after a change and settles over a minute or so. The Faraday cup is behind
+the sample: it reads the beam only while the stage is out (src/sim/smu.py reads the stage's place from the
+stage meter's telemetry).
 
 Injected faults (SINDIE_SIM_FAULTS): stage_meter_no_camera (no frames: the camera unplugged),
-stage_meter_dark (frames, but the display is dark: the meter's battery flat, or something in front).
+stage_meter_dark (frames, but the display is dark: the meter's battery flat, or something in front),
+stage_flood_drift (the flood grows by 30 % over two minutes, as if the beam had moved on the aperture: the
+spot plan asks for k to be measured again).
 
 Written with Claude (Anthropic), December 2026.
 """
@@ -212,7 +221,7 @@ def _background(W, H, centre, D, rng):
 # ------------------------------------------------------------------------------------------------------------
 # the fake camera
 
-TRANSMISSION = 0.9          # of the analysed beam, what lands on the sample with the cup out
+TRANSMISSION = 1.0          # of the beam the cup sees, what lands on the sample (the bench: they agree)
 LEAK_A = 1.2e-9             # the meter circuit's leakage to ground (beam off)
 NOISE_A = 0.06e-9
 UPDATE_HZ = 2.5             # the EM32's conversion rate
@@ -225,8 +234,9 @@ class FakeCamera:
     def __init__(self, cfg: dict, size=(960, 540), centre=(420.0, 300.0), D=37.0, beam=None, faults=None,
                  clock=time.time, seed=None):
         """cfg: the service's settings (r_shunt_ohm, offset_V, polarity, display_unit_V, layout), so that
-        the service reads back the current put in. beam(): the current reaching the sample (A); by default the
-        simulated beam while the Faraday cup is out. faults(): the injected faults (src/sim)."""
+        the service reads back the current put in. beam(): the current through the meter (A); by default the
+        simulated beam while the stage is in (as the stage meter's telemetry says). faults(): the injected
+        faults (src/sim)."""
         require_cv2()
         self.cfg = cfg
         self.layout = LedLayout.from_dict(cfg.get("layout"))
@@ -238,7 +248,7 @@ class FakeCamera:
             model = beam_model()
 
             def beam():
-                return model.beam_current() * TRANSMISSION if model.cup_out() else 0.0
+                return model.beam_current() * TRANSMISSION if model.stage_in() else 0.0
         self.beam = beam
         if faults is None:
             from src.sim import injected_faults as faults
@@ -307,3 +317,62 @@ class FakeCamera:
         self.n += 1
         self.t_last = t
         return frame, t, self.n
+
+
+# ------------------------------------------------------------------------------------------------------------
+# the sample stage
+
+FLOOD = 1.0                 # a biased stage collects secondary electrons too: as a share of the beam (the bench: a
+FLOOD_KV = 0.3              #   flood from under 1 kV, needing about a kV of suppression per kV of bias)
+RETRACTED_FLOOD = 0.1       # ... and a tenth of that even retracted, the beam going on to the cup
+LEAK_PER_KV = 0.786e-9      # the bias's leakage through the meter's circuit: 0.40 mV per kV across 509 kOhm
+KICK_PER_KV = 0.5e-9        # after a bias change the leakage overshoots by this per kV changed, settling
+SETTLE_S = 60.0             #   over about a minute (the bench: minutes)
+DRIFT_S = 120.0             # stage_flood_drift: the flood grows 30 % over this long
+
+
+class SimStage:
+    """The sample stage in the simulator (see the module's docstring)."""
+
+    def __init__(self, position=lambda: "retracted", bias=lambda: 0.0, faults=None, clock=time.time):
+        """position(): 'retracted', 'inserted', 'moving', 'edge' or 'unknown' (taken as retracted); bias(): kV
+        (None as 0)."""
+        self.position, self.bias, self.clock = position, bias, clock
+        if faults is None:
+            from src.sim import injected_faults as faults
+        self.faults = faults
+        self._bias = 0.0
+        self._kick = 0.0
+        self._t_change = None
+        self._drift_since = None
+
+    def flood(self, bias_kV: float, t: float) -> float:
+        if bias_kV <= 0:
+            return 0.0
+        f = FLOOD * (1.0 - math.exp(-bias_kV / FLOOD_KV))
+        if "stage_flood_drift" in self.faults():
+            if self._drift_since is None:
+                self._drift_since = t
+            f *= 1.0 + 0.3 * min(1.0, (t - self._drift_since) / DRIFT_S)
+        else:
+            self._drift_since = None
+        return f
+
+    def _kick_now(self, t: float) -> float:
+        return 0.0 if self._t_change is None else self._kick * math.exp(-(t - self._t_change) / SETTLE_S)
+
+    def leak(self, bias_kV: float, t: float) -> float:
+        if abs(bias_kV - self._bias) > 1e-6:
+            self._kick = self._kick_now(t) + KICK_PER_KV * (bias_kV - self._bias)
+            self._bias, self._t_change = bias_kV, t
+        return LEAK_PER_KV * bias_kV + self._kick_now(t)
+
+    def current(self, beam_A: float, t: Optional[float] = None) -> float:
+        """The current through the stage meter (A) with beam_A reaching the endstation."""
+        t = self.clock() if t is None else t
+        bias = float(self.bias() or 0.0)
+        place = self.position()
+        share = 1.0 if place in ("inserted", "moving") else 0.5 if place == "edge" else 0.0
+        f = self.flood(bias, t)
+        on = beam_A * share * (1.0 + f) + beam_A * (1.0 - share) * f * RETRACTED_FLOOD
+        return on + self.leak(bias, t)

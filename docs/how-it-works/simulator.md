@@ -59,6 +59,7 @@ The fault menu lists the faults with their numbers. Type a number to switch that
 | `air_low` | the compressed air pressure switch opens: the gate valve closes and the relay drops |
 | `stage_meter_no_camera` | the stage meter's webcam gives no frames, as if unplugged: **NO CAMERA** in the Stage Meter panel |
 | `stage_meter_dark` | the stage meter's display can't be read (dark, as with a flat battery or something in front of it): **DISPLAY NOT READ** |
+| `stage_flood_drift` | the biased stage's flood of secondary electrons grows by 30 % over two minutes, as if the beam had moved on the aperture: a running spot plan asks for k to be measured again |
 
 The menu writes the faults to `data_sim/sim_faults.txt`, which every simulated device reads. A single process can also be given faults with the environment variable `SINDIE_SIM_FAULTS` (comma-separated).
 
@@ -86,7 +87,7 @@ The other simulated devices, in `src/sim/`:
 | Spellman supplies | A model per address with an output that lags its setpoint. The output is limited by the current limit, which is 0 after every power-up. Closing the bus (relay off) loses their settings, as on the real units. The einzel draws under 1 µA, noisily. |
 | Magnet supplies | An inductive load: the current follows its setpoint with a time constant of about 1 s; voltage is current times resistance. |
 | SMU | A small mass spectrum on the Faraday cup: peaks where the Mass Scan panel's default calibration expects oxygen, the silicon isotopes and others, growing with the extracted beam. Nothing arrives until the source is running. |
-| Stage meter | Webcam frames of the meter's display (`src/sim/stage_meter.py`), read by the real reader: the simulated beam, 90 % of it, while the Faraday cup is out of the beam path, plus 1.2 nA of leakage, across the meter's resistor. It updates 2.5 times a second like the meter, and now and then a frame catches it updating. |
+| Stage meter | Webcam frames of the meter's display (`src/sim/stage_meter.py`), read by the real reader. The stage is where the spot plan's steps (or the panel's **Stage in** and **Stage out**) last put it: the meter reads the simulated beam while it is in, the flood a biased stage collects (as much again as the beam, a tenth of that retracted), the bias's leakage (0.79 nA per kV, overshooting after a change and settling over a minute), plus 1.2 nA, across the meter's resistor. The Faraday cup is behind the sample: the SMU reads the beam only while the stage is out, half at its edge. The meter updates 2.5 times a second, and now and then a frame catches it updating. |
 | Turbo pump | Spins up to 820 Hz in about 40 s while it is told to run, and coasts down otherwise; reports normal operation (status bit 0, **AT SPEED**) only at full speed; reports the vent strategy as already set, so nothing is written to its memory. |
 
 ## What it isn't

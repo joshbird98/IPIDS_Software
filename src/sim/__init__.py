@@ -28,6 +28,7 @@ process through the environment variable SINDIE_SIM_FAULTS. Known faults:
     air_low             compressed air pressure switch open
     stage_meter_no_camera  the stage meter's webcam gives no frames (unplugged)
     stage_meter_dark    the stage meter's display can't be read (dark: a flat battery, something in front)
+    stage_flood_drift   the biased stage's flood grows 30 % over two minutes (the spot plan asks for k again)
 """
 import math
 import os
@@ -60,6 +61,8 @@ FAULT_DESCRIPTIONS = {
     "air_low": "compressed air pressure low (the gate valve closes, the safety relay drops)",
     "stage_meter_no_camera": "the stage meter's webcam gives no frames (unplugged)",
     "stage_meter_dark": "the stage meter's display can't be read (dark: a flat battery, something in front)",
+    "stage_flood_drift": "the biased stage's flood of secondary electrons grows 30 % over two minutes (the beam "
+                         "moving on the aperture): the spot plan asks for k to be measured again",
 }
 KNOWN_FAULTS = tuple(FAULT_DESCRIPTIONS)
 _file_cache = {"checked": 0.0, "mtime": None, "faults": frozenset()}

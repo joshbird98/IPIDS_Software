@@ -39,7 +39,7 @@ PANELS = {
     "SourceDock": ("panel-ion-source", 780, 540),
     "OpticsDock": ("panel-beamline-optics", 780, 700),
     "FaradaySmuDock": ("panel-faraday-cup-smu", 700, 560),
-    "StageMeterDock": ("panel-stage-meter", 720, 1500),
+    "StageMeterDock": ("panel-stage-meter", 720, 1640),
     "CurrentMonDock": ("panel-current-monitoring", 800, 330),
     "MassScanDock": ("panel-mass-scan", 1180, 600),
     "OptimiserDock": ("panel-optimiser", 800, 640),
@@ -370,10 +370,11 @@ class Shooter:
         print(f"Saved {len(self.saved)} pictures in {self.out}")
 
     def start_dose(self):
-        """A dose running in the Stage Meter panel for its picture, after a short one logged. The beam lands on
-        the sample (the simulated Faraday cup is out of the beam path); Si-28 would be over the meter's range,
-        so the magnet goes to Si-29."""
+        """A dose running in the Stage Meter panel for its picture, after a short one logged. The stage is said
+        to be in, so the simulated beam lands on the sample; Si-28 would be over the meter's range, so the magnet
+        goes to Si-29."""
         w, view, opt = self.hmi.stage_meter_widget, self.view, self.hmi.optics_widget
+        self.send("ion_beam.endstation.dose.cmd_plan_action", {"action": "stage", "value": "inserted"})
         self.hmi.optics_dock.raise_()
         self.wait(opt.btn_calc_mass.isEnabled, 10, "CALCULATE & SET AMPS")
         opt.sp_mass.setValue(29.0)
@@ -406,6 +407,7 @@ class Shooter:
     def stop_dose(self):
         self.send("ion_beam.endstation.dose.cmd_stop", "aborted")
         self.wait(lambda: self.view.get("ion_beam.endstation.dose.stat_active") == 0.0, 10, "dose stopped")
+        self.send("ion_beam.endstation.dose.cmd_plan_action", {"action": "stage", "value": "retracted"})
         self.put_mass_on_the_cup(28.0)
 
     def put_mass_on_the_cup(self, amu):

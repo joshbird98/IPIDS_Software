@@ -1,5 +1,6 @@
 """Stage Meter panel: the beam current on the sample, read off the stage meter by a webcam, its trend, the
-camera's view of the digits, and dose (fluence) recording.
+camera's view of the digits, spot plans (src/gui/control/widgets/stage_plan_ui.py) and dose (fluence)
+recording.
 
 Everything is done in the stage meter service (src/services/service_stage_meter.py): the reading, the
 counting, the log. The panel shows what the service publishes and sends it commands, so a dose goes on
@@ -31,11 +32,13 @@ from src.core.dose_recorder import FLUENCE_DIR, DoseSpec, read_log
 from src.core.network_map import ZMQ_PORT_STAGE_METER_IMG
 from src.gui import theme
 from src.gui.control.last_known import LastKnown, age_text
+from src.gui.control.widgets.stage_plan_ui import PlanSection, ResistorDialog
 from src.gui.settings import gui_settings
 from src.gui.style import chip, set_ink, set_role, set_tone
 
 METER = "ion_beam.endstation.stage_meter"
 DOSE = "ion_beam.endstation.dose"
+PLAN = "ion_beam.endstation.dose_plan"
 SUBSYSTEM = "stage_meter"
 TREND_KEEP_S = 2 * 3600
 SPANS = (("2 min", 120), ("10 min", 600), ("30 min", 1800), ("2 h", 7200))
@@ -319,9 +322,12 @@ class StageMeterWidget(QWidget):
         self._last = LastKnown()
         self.full_view = None
         self._flash = False
+        self.mass_calibration = None            # () -> the Mass Scan panel's calibration (control_main sets it)
         self.main_layout = QVBoxLayout(self)
         self._init_reading_ui()
         self._init_trend_ui()
+        self.plan_section = PlanSection(self)
+        self.main_layout.addWidget(self.plan_section.group)
         self._init_dose_ui()
         self._init_records_ui()
         self.main_layout.addStretch()
@@ -373,7 +379,10 @@ class StageMeterWidget(QWidget):
         self.btn_calibrate = QPushButton("Calibrate...")
         self.btn_calibrate.setToolTip("Fit the slope and offset to Keithley 6221 points")
         self.btn_calibrate.clicked.connect(self._calibrate)
-        for b in (self.btn_full_view, self.btn_snapshot, self.btn_find, self.btn_calibrate):
+        self.btn_resistor = QPushButton("Resistor...")
+        self.btn_resistor.setToolTip("Another resistor across the meter, for another current range")
+        self.btn_resistor.clicked.connect(lambda: ResistorDialog(self, self.data).exec())
+        for b in (self.btn_full_view, self.btn_snapshot, self.btn_find, self.btn_calibrate, self.btn_resistor):
             row.addWidget(b)
         lay.addLayout(row)
         self.main_layout.addWidget(group)
@@ -412,7 +421,7 @@ class StageMeterWidget(QWidget):
         self.dark_line.setPen(pg.mkPen(theme.color("text_muted"), style=Qt.PenStyle.DashLine))
 
     def _init_dose_ui(self):
-        group = QGroupBox("3. Dose")
+        group = QGroupBox("4. Dose")
         lay = QVBoxLayout(group)
         form = QFormLayout()
         form.setFieldGrowthPolicy(QFormLayout.FieldGrowthPolicy.AllNonFixedFieldsGrow)
@@ -544,7 +553,7 @@ class StageMeterWidget(QWidget):
         self.main_layout.addWidget(group)
 
     def _init_records_ui(self):
-        group = QGroupBox("4. Recent doses")
+        group = QGroupBox("5. Recent doses")
         lay = QVBoxLayout(group)
         self.tbl_records = QTableWidget(0, 6)
         self.tbl_records.setHorizontalHeaderLabels(["End", "Spot", "Species", "Fluence (cm⁻²)", "Charge (µC)",
@@ -650,6 +659,7 @@ class StageMeterWidget(QWidget):
         if shown and not self._picture_shown:
             self._picture_shown = True
             self._show_picture(self._picture)
+        self.plan_section.poll()            # (a press that moves the magnet: its setpoint once the press is taken)
         if shown:
             self._flash = int(now * 2) % 2 == 0          # (the target chip flashes twice a second)
             self.refresh(data, now)
@@ -680,11 +690,12 @@ class StageMeterWidget(QWidget):
         now = time.time() if now is None else now
         self._refresh_reading(data, now)
         self._refresh_trend(now)
+        self.plan_section.refresh(data, now, self._flash)
         self._refresh_dose(data, now)
 
     def _refresh_reading(self, d: dict, now: float):
         valid = d.get(f"{METER}.stat_valid")
-        live = [self.btn_full_view, self.btn_snapshot, self.btn_find, self.btn_calibrate]
+        live = [self.btn_full_view, self.btn_snapshot, self.btn_find, self.btn_calibrate, self.btn_resistor]
         if valid is None:
             self.chip_status.setText("OFFLINE: no data from the stage meter service")
             set_tone(self.chip_status, "unknown")
@@ -709,6 +720,8 @@ class StageMeterWidget(QWidget):
         self.btn_snapshot.setToolTip("Save this frame and what was read from it (data/stage_meter/snapshots)")
         self.btn_find.setToolTip("Search the whole frame for the display afresh (after moving the camera)")
         self.btn_calibrate.setToolTip("Fit the slope and offset to Keithley 6221 points")
+        self.btn_resistor.setToolTip("Another resistor across the meter, for another current range (now "
+                                     f"{(d.get(f'{METER}.cal_r_shunt_ohm') or 0) / 1e3:.1f} kΩ)")
         status = d.get(f"{METER}.status") or ""
         simulated = " (SIMULATED)" if d.get(f"{METER}.stat_simulated") else ""
         fps, rate = d.get(f"{METER}.rb_fps"), d.get(f"{METER}.rb_read_rate")
@@ -797,14 +810,19 @@ class StageMeterWidget(QWidget):
         if dark:
             self.dark_line.setValue(dark)
         no_service = "Disabled: no data from the stage meter service (service_stage_meter)"
-        self.btn_start.setEnabled(online and not active)
+        planned = bool(d.get(f"{PLAN}.running"))
+        self.btn_start.setEnabled(online and not active and not planned)
         self.btn_pause.setEnabled(online and active and not busy)
         self.btn_pause.setText("Resume" if state == "paused" else "Pause")
-        self.btn_stop.setEnabled(online and active and not busy)
-        self.btn_abort.setEnabled(online and active)
+        self.btn_stop.setEnabled(online and active and not busy and not planned)
+        self.btn_abort.setEnabled(online and active and not planned)
         self.btn_dark.setEnabled(online and not d.get(f"{DOSE}.stat_dark_measuring"))
         for b in (self.btn_start, self.btn_pause, self.btn_stop, self.btn_abort, self.btn_dark):
             b.setToolTip(no_service if not online else "")
+        if planned:
+            for b in (self.btn_start, self.btn_stop, self.btn_abort):
+                b.setToolTip("The spot plan is running: its steps start and finish its doses (Stop plan to dose by "
+                             "hand)")
         for w in (self.ed_spot, self.ed_species, self.sp_atoms, self.sp_charge, self.sp_aperture, self.sp_mag,
                   self.cb_shape, self.ed_area, self.ed_target, self.sp_bias, self.ed_notes):
             w.setEnabled(not active)
@@ -842,7 +860,8 @@ class StageMeterWidget(QWidget):
         reached = bool(d.get(f"{DOSE}.stat_target_reached"))
         self.chip_target.setVisible(reached)
         if reached:
-            self.chip_target.setText("TARGET REACHED: blank the beam, then Stop & log")
+            self.chip_target.setText("TARGET REACHED: see the spot plan's step" if planned else
+                                     "TARGET REACHED: blank the beam, then Stop & log")
             set_tone(self.chip_target, "fault" if self._flash else "warn")
         eta, rate = d.get(f"{DOSE}.rb_eta"), d.get(f"{DOSE}.rb_rate")
         self.lbl_eta.setText(("" if reached or eta is None else f"time to target {format_duration(eta)}") +

@@ -23,9 +23,11 @@ The camera's view is a crop of the frame around the display, enlarged, with the 
 
 **2. Trend** draws the current over the last 2 min, 10 min, 30 min or 2 h (**Span**), with the dark current as a dashed line. Gaps are where the display wasn't read. The panel keeps the trend while it is hidden behind another tab; it starts again empty when the HMI starts (the data viewer has the whole record).
 
-**3. Dose** is the description of the dose (the spot, the species, the area and the target), the dark current, the buttons, and while a dose runs its state, fluence, progress to the target, time to target, the beam current it is counting (dark subtracted, over the last 30 s), the charge, and the elapsed, counted and paused times. A warning line says when the display was unreadable or over range during the dose, and how much charge that probably missed.
+**3. Spot plan** carries out a plan of spots one step at a time, with a drawing of the sample: see [Spot plans](#spot-plans). With no plan running it shows where the stage was last said to be, with **Stage in** and **Stage out** to say so.
 
-**4. Recent doses** lists the last ten doses in the fluence log, newest first: when each ended, the spot, the species, the fluence, the charge and its status (complete, or aborted in amber). **Open the log folder** opens `data/fluence/`.
+**4. Dose** is the description of the dose (the spot, the species, the area and the target), the dark current, the buttons, and while a dose runs its state, fluence, progress to the target, time to target, the beam current it is counting (dark subtracted, over the last 30 s), the charge, and the elapsed, counted and paused times. A warning line says when the display was unreadable or over range during the dose, and how much charge that probably missed.
+
+**5. Recent doses** lists the last ten doses in the fluence log, newest first: when each ended, the spot, the species, the fluence, the charge and its status (complete, or aborted in amber). **Open the log folder** opens `data/fluence/`.
 
 ## Controls
 
@@ -35,6 +37,7 @@ The camera's view is a crop of the frame around the display, enlarged, with the 
 | **Snapshot** | Saves the frame and what was read from it in `data/stage_meter/snapshots/`. For a frame worth looking at later. |
 | **Find display** | Searches the whole frame for the display afresh. After moving the camera. |
 | **Calibrate...** | The calibration against the Keithley 6221: see [Calibrating](#calibrating-against-the-keithley-6221). |
+| **Resistor...** | Another resistor across the meter, for another current range: see [Changing the resistor](#changing-the-resistor). |
 | **Spot**, **Species**, **atoms/ion**, **charge/ion** | What is implanted where. **atoms/ion** is 2 for Si2⁻: each ion puts two atoms in. **charge/ion** is the ion's charge in e (1 for negative ions). |
 | **Aperture** × **M**, round or square | The spot is the aperture's image: its size times the magnification at the bias (0.792 at +30 kV, 1.0 at 0 V, from the suppressor-stage optics). The area is worked out from these and shown beside **Area**. |
 | **Area (cm²)** | Leave it empty to use the aperture's image; type an area to use that instead. |
@@ -65,6 +68,136 @@ The fluence is
 
 where Q is the charge counted and t the time counted.
 
+## Spot plans
+
+A spot plan carries out a sample's spots one after another. At each step the panel says what to set (the stage bias, where to put the stage, when to park the beam) and waits for you to confirm it, and it works out which current to count. It exists for the biased stage: a positive bias makes the stage collect slow secondary electrons as well as the beam, as much again or more, so the stage current is no longer the beam current.
+
+### The geometry
+
+The sample hangs on the stage, which you move up and down by hand on its actuator, reading its position with a caliper. The Faraday cup is behind the sample. With the stage fully up (retracted) the beam passes below the sample into the cup. Lowered, the sample's bottom edge cuts the beam, and the further down it goes the higher up the sample the beam lands.
+
+So the first spot is the highest one, with the stage furthest in, and each later spot is lower down. When the stage moves with the beam on, the beam sweeps across the sample between the edge and the spot, so it only ever crosses spots still to come, never a finished one. Each such pass is counted against the spots it crosses (**swept n×** in the table, `passes` in the log). At 200 nA, a 1.1 mm spot and 1 mm/s a pass leaves about 1.5 × 10¹⁴ cm⁻²: nothing against 10¹⁷, but worth parking for at 10¹⁵ (see [Parking the beam](#parking-the-beam)).
+
+**The edge reference** is the caliper reading with the sample's edge on the beam's centre. Retract the stage and take the cup's full reading; lower the stage slowly until the cup reads half of it (the panel shows the cup as a percentage of full); measure the actuator and type the reading. A spot *d* mm into the sample is then at caliper *edge + d*, or *edge − d* if the reading shrinks as the stage goes in. Half the cup's current, rather than "starts to fall" or "gone", because the beam is 1.1 to 1.4 mm across. A plan with no edge reference starts by finding it; one you already know can be typed into the plan.
+
+### Which current is counted
+
+- **Unbiased spots** count the stage current, as an ordinary dose does. Each time the stage goes in, its reading is checked against the cup's just before; more than 10 % apart and the panel says so.
+- **Biased spots** count the beam current inferred from the stage's:
+
+      I_beam = k × (I_stage − I_dark),    k = I_cup / (I_stage − I_dark)
+
+  k is measured every time the stage goes in: the cup's steady reading just before, and the stage's median over the first 3 s at the spot. The few seconds counted before k is known are counted with it once it is. The dark current, measured at the spot's bias, is subtracted before k is formed.
+
+k holds while the beam keeps its position and shape on the aperture: the cup sees only what passes through the aperture, and the flood most likely comes from the beam striking the aperture plate. **Measure k again** after anything that moves or reshapes the beam (a re-peak, a lens, the source). The panel also asks for it in two cases:
+
+- the stage current, dark subtracted, has moved more than the plan's **drift** (10 %) from its value when k was measured, as a median over 20 s;
+- the plan's **every** time (20 min) has passed since k was measured.
+
+The request is a flashing **MEASURE k AGAIN** line in the step, the alarm `Spot plan '<plan>', spot <spot>: measure k again ...`, and the **Measure k again** button highlighted. Nothing pauses or stops: the dose carries on with the k it has until you measure it again (park or press as you start, retract, the cup is read, back in) or press **Later (5 min)**. Set **every** to 0 to be asked on drift alone.
+
+**The closing check.** At the target, retracting with the beam on (or parking, retracting and coming back to the peak) gives a closing cup reading. The count's beam current just before the stage came out, against that reading, is the spot's closing check (**Done** in the table, `closing_check_pct` in the log). It also gives k on the way out, which bounds the last stretch: if k moved one way between its two measurements, the true fluence lies between the stretch counted with either, and the log keeps that range (`fluence_low_cm2`, `fluence_high_cm2`; the live count is one end of it). Measuring k again mid-spot gives the same for the stretch before.
+
+### The dark current on a biased stage
+
+A biased stage collects some flood even when retracted, with the beam going on to the cup. So its dark current is measured with no beam at all: park the beam (the step has **Park the beam**), let the reading settle, then **Measure dark**. The step shows the reading's drift over the last minute and how long ago the bias was set, because the leakage settles for minutes after a change. Setting the bias before the mass scan gives it that time. A dark measured at the same bias within the hour can be used again.
+
+### Parking the beam
+
+With **Park the beam while the stage moves** (at 27.5 amu by default), the beam is taken off the peak whenever the stage moves, and for the dark current. When you confirm the peak, the service keeps the magnet's setpoint and readback. **Park the beam** sets the magnet to the current for 27.5 amu, scaled from that setpoint through the mass calibration:
+
+    I_park = (I_peak + I_off) × √(27.5 / 28) − I_off
+
+and pauses a dose. **Back to the peak** (or **Stage at ... : back to the peak**) sets exactly the peak's setpoint again, and k is measured only once the readback (its median over 1.5 s, since it jitters) is back within 15 mA of the peak's, and 1 s after that. The panel sends the magnet's setpoint itself, once the service has taken the press. `I_off` is the Mass Scan panel's calibration offset, filled in when the plan is made.
+
+Parking adds one thing to k: the beam must come back to what the cup read. Check it once with the stage out: note the cup, park, come back, and compare. Within a percent or so, park; otherwise move with the beam on and let the passes be counted.
+
+### The spot size
+
+The stage lens shrinks a biased spot: the model gives M = 0.796 at +30 kV for a 28 keV beam (ray traced; within 1 % of a thin aperture lens scaled to it). The gap hardly matters in the model, because halving it doubles the field and halves the throw (0.787 with 10 mm, 0.796 with 20 mm), but the suppression ring and the field around the aperture plate are in no model, so M is uncertain until two spot sizes are measured.
+
+So a plan counts fluence **per aperture area** (M = 1) by default. A positive bias only shrinks the spot, so each spot then gets at least its target whatever M turns out to be, at the cost of up to 1/M² ≈ 1.6× the time at +30 kV if the model is right. Once M is measured, the fluence on a spot is the one counted / M². The log's `fluence_m1_cm2` is the count per aperture area for every dose, whichever basis it was counted on, so nothing has to be re-run. **Fluence per: the lens model's spot** counts on aperture × M(bias) instead; a spot's measured diameter can be typed in (**Ø given**).
+
+To make a schedule that gives usable results whatever M is:
+
+- put an unbiased reference spot beside a biased one, at the same fluence per aperture area: their two diameters give M, and the unbiased spot needs no lens;
+- keep the spots you compare at one bias: a ladder of fluences at one bias keeps its ratios exactly, only its scale moving with M (**Fill...** makes a ladder);
+- space spots for the aperture's size, not the model's (the plan's warnings do);
+- keep the suppression ring's voltage the same throughout the plan: it is part of the lens.
+
+### The drawing of the sample
+
+The **Spot plan** group draws the sample to scale (its size is set in the plan), with its bottom edge, the edge reference, at the bottom and the caliper reading beside it. Every spot sits on the dashed line the beam travels as the stage moves, drawn at the lens model's size, with a dotted ring at the aperture's size where that is bigger (the size to keep clear while M is unknown). Each is labelled with its caliper reading:
+
+| Drawn | Means |
+|---|---|
+| hollow, grey | to do |
+| bright outline (flashing fill) | under way |
+| filled, green, with its fluence | done |
+| red, crossed | aborted |
+| grey, struck through | skipped |
+| `(n× swept)` | the beam crossed it n times as the stage moved with the beam on |
+
+The red cross is where the beam meets the sample now, as far as your presses tell: at the spot the stage was put at, at the edge while finding it, or below the sample (the beam on the cup) with the stage retracted; grey when the beam is parked. On a plan that moves with the beam on, the shaded stretch from the edge to the spot is what the beam sweeps on the way in and out. **Bigger view...** opens the drawing in a window of its own, as big as you like. The plan editor shows the same drawing of the plan as you edit it.
+
+### Making a plan
+
+**Plan...** opens the editor (it can't be opened while the plan runs).
+
+| Field | What it is |
+|---|---|
+| **Name**, **Species**, **Mass**, **atoms/ion**, **charge/ion** | For the records. **Mass** is the species' mass, for the park current. |
+| **Aperture**, round or square | The aperture before the stage (1.4 mm). |
+| **Beam at 0 V** | The ions' energy with the stage at 0 V (28 keV). The energy on the sample is this plus the bias, and the lens model needs it. |
+| **Fluence per** | The aperture's area (M = 1) or the lens model's spot: see [The spot size](#the-spot-size). |
+| **Edge reference** | The caliper reading at the edge, or empty to find it first. |
+| **The caliper reading grows as the stage goes in** | Which way the caliper counts. |
+| **Park the beam while the stage moves, at** | See [Parking the beam](#parking-the-beam). |
+| **Mass cal. I_off** | The mass calibration's offset, for the park current. |
+| **Measure k again at** *n* % **... or every** *m* min | When to ask for k again. |
+| **Closing check** | Read the cup once more after each spot. |
+| **Dark averaged over** | The dark measurement's length (30 s). |
+| **Sample (W × H)**, **Beam crosses at** | The sample's width and height (from its bottom edge, the edge reference), and where the beam crosses it from its left edge (the middle by default), for the drawing and for the warning when a spot would reach past its top. |
+| The spots | Each spot's name, its centre's distance from the edge (**Edge→**, into the sample), its bias, its target, its diameter if measured, notes. The caliper reading, the energy on the sample and the model's spot size are worked out beside them. Highest first. |
+
+**Fill...** puts a column of spots down the sample: the first spot's distance, the spacing, how many, the bias, the first target and a factor between targets (1 for all the same, 2 for a ladder of doublings). **Load...** and **Save as...** keep plans in `data/fluence/plans/`. The editor shows the plan's warnings as you type (spots out of order, spots closer than 0.5 mm edge to edge, a spot within its radius of the edge or reaching past the sample's top), with the drawing of the plan beside the spots. **Send to the service** sets the plan; the progress of spots of the same name is kept, unless **Reset the progress** is ticked. **Start plan** begins at the first spot still to do.
+
+### Running it
+
+Each step shows what to do, the figures that matter for it (the cup, the stage, the magnet, the dark, k, the inferred beam, the drift) and its buttons. A press made just as the step changed is refused (the step it was meant for has gone). Steps with nothing to do are passed over: the stage already retracted, the bias already set, the dark of an unbiased spot.
+
+| Step | What you do | What the panel does |
+|---|---|---|
+| **Retract the stage** | Raise it fully. **Stage retracted**. | Counts the pass against the spots below if the beam was on. |
+| **Set the stage bias** | Set the supply; **Bias at ...**. | Notes the time (the dark settles from then). |
+| **Beam on the peak** | Mass scan on the cup, the magnet to the peak; **Magnet on the peak**. | Keeps the magnet's setpoint and readback. |
+| **The dark current** (biased) | **Park the beam**, wait for the drift to settle, **Measure dark**. | Averages the stage current; or **Use** a recent one at the same bias. |
+| **Insert the stage** | **Back to the peak** if parked; once the cup is steady, **Park before moving in**, lower the stage to the caliper reading shown, then **Stage at ... : back to the peak** (or, not parking, **Stage at ...** as soon as it is there). | Takes the cup's last steady reading; starts the dose; measures k in its first seconds (biased), or checks the stage against the cup (unbiased). |
+| **Implanting** | Watch. **Measure k again** when asked or after a retune; **Park (pauses)** to stop the beam for a while. | Counts, watches drift and time. |
+| **Measure k again** (3 steps) | Park (or **Retracting now** as you start), retract, **Stage retracted: back to the peak**; once the cup is steady, park, go back in. | Pauses the dose, keeps k on the way out, takes the cup, resumes, measures k. |
+| **Target reached** | **Park the beam** (or **Retracting now (closing check)** with the beam on), retract, **Stage retracted: back to the peak**. | Counts until the beam is off the spot; the closing check; logs the spot. |
+| **Complete** | Bias off, stage retracted, beam parked; **Finish**. | |
+
+**Skip spot** (before its dose) and **Abort spot** (during it; logged, marked aborted) move on to the next spot. **Stop plan** ends the run, aborting a dose under way; the plan keeps its progress. While a plan runs, the **Dose** group's **Start**, **Stop & log** and **Abort** are for the plan's steps only; **Pause** and **Resume** still work.
+
+The plan and its progress are kept in `data/stage_meter/dose_plan.json`. If the service restarts during a spot's dose, the dose comes back paused and the step asks whether the stage is still at the spot: **Stage still there: carry on** resumes it (asking for k again on a biased spot), or **Abort spot**.
+
+When something looks wrong, the step says so in amber:
+
+| Says | What to do |
+|---|---|
+| `the stage reads ..., +n % off the cup's ... before it went in` (unbiased) | Is the stage at the spot, the bias really off, the beam steady? |
+| `k = ...: the stage reads less than the cup did` | The stage isn't fully at the spot, or part of the beam misses the sample. |
+| `the stage reads ..., nothing above its dark` | The stage isn't in the beam, or the beam is off. k is measured again. |
+| `the magnet reads ..., not back on the peak's ...` | The magnet's setpoint didn't go (a lease, a fault): set it by hand to the peak's setpoint. k waits for it. |
+| `the beam swept across spot ..., already done` | The spots aren't highest first. |
+| `the magnet isn't being read: parking is off for this spot` | The magnet service isn't publishing; park by hand. |
+| **Cup** `OUT (the PLC says)` | The PLC says the Faraday cup is out and it reads no beam: insert it. |
+
+### What the log keeps for a plan's spot
+
+As well as an ordinary dose's columns: `plan`, `mode` (`direct` or `ratio`), `distance_mm`, `caliper_mm`, `gain` (each k measured), `fc_nA` (each cup reading used), `closing_check_pct`, `fluence_low_cm2` and `fluence_high_cm2`, `passes`, and `fluence_m1_cm2`. The notes column has the spot's events (the bias, the dark, each k). A log written before these columns were added is renamed `fluence_log_until_<date>.csv` and a new one started.
+
 ## Calibrating against the Keithley 6221
 
 The service turns the display into a current as `I = polarity × (display − offset) / R`, with R = 509 kΩ and no offset to begin with. **Calibrate...** fits R and the offset to points measured with the Keithley 6221:
@@ -76,6 +209,20 @@ The service turns the display into a current as `I = polarity × (display − of
 5. **Save**. The service keeps the result, with the points, the note and the date, as this PC's lab settings for `stage_meter_config.json` (in `config/lab/`), so software updates never touch it.
 
 The calibration is refused while a dose runs.
+
+## Changing the resistor
+
+The meter shows at most 199.9 mV, so the resistor across it sets the current range: full scale 199.9 mV / R, in steps of 0.1 mV / R.
+
+| Resistor | Full scale | Step |
+|---|---|---|
+| 51 kΩ | 3.92 µA | 1.96 nA |
+| 100 kΩ | 2.0 µA | 1.0 nA |
+| 509 kΩ (as fitted) | 393 nA | 0.196 nA |
+| 1 MΩ | 200 nA | 0.1 nA |
+| 5.1 MΩ | 39 nA | 0.02 nA |
+
+To change it, switch the bias off and earth the circuit, fit the new resistor (measure it if you can), and change the capacitor across it to keep R × C at 0.3 to 0.5 s: less lets the supply's ripple onto the display, more makes the display lag the beam. Then **Resistor...**: choose a preset or type the value, and **Save**. The service keeps the new value as this PC's lab settings, as a calibration is kept, with the meter's offset and polarity unchanged and a note in the calibration's record that it hasn't been checked against the 6221 since. Calibrate when you can. A change is refused while a dose is being recorded (between a plan's spots is fine), and every dose's record has the resistor it was counted with (`r_shunt_ohm`). In the simulator the drawn meter follows the new value.
 
 ## The meter and its wiring
 
@@ -142,13 +289,15 @@ then restart `service_stage_meter` in **Service Manager**. Installing it while t
 | `data/stage_meter/readings/readings_<day>.csv` | Every confirmed reading, and when the display became unreadable or readable again. |
 | `data/stage_meter/snapshots/` | **Snapshot**'s frames, each with what was read. |
 | `data/fluence/active_dose.json` | The dose running, saved every 2 s, for a restart. |
+| `data/stage_meter/dose_plan.json` | The spot plan, its progress and its step, for a restart. |
+| `data/fluence/plans/` | Plans saved from the editor (**Save as...**). |
 
 The logger records `ion_beam.endstation.stage_meter.rb_current`, `rb_display`, `stat_valid`, `stat_overrange`, `stat_no_camera`, `rb_read_rate`, and the dose's `ion_beam.endstation.dose.rb_charge`, `rb_fluence`, `rb_progress`, `rb_rate`, `rb_dark_current` and its flags, with the rest of the telemetry: the data viewer plots them. In the simulator, `data_sim/` instead of `data/`.
 
 ## Things to know
 
 - The panel only sends commands: closing it, or the HMI, doesn't stop a dose. Another HMI shows the same dose.
-- In the simulator, the meter shows the simulated beam while the Faraday cup is out of the beam path, plus 1.2 nA of leakage; the faults `stage_meter_no_camera` and `stage_meter_dark` take the camera away or darken the display (see [The simulator](../how-it-works/simulator.md)).
+- In the simulator the stage is where the plan's steps (or **Stage in** and **Stage out**) last put it: the meter shows the simulated beam while it is in, plus the flood of a biased stage (as much again, a tenth of it retracted), the bias's leakage (0.79 nA per kV, overshooting after a change and settling over a minute) and 1.2 nA; the cup behind it reads the beam only while the stage is out. The faults `stage_meter_no_camera` and `stage_meter_dark` take the camera away or darken the display, and `stage_flood_drift` makes the flood grow, to see the plan ask for k again (see [The simulator](../how-it-works/simulator.md)).
 - The service can read a recording, to check the reader on it: `python src/services/service_stage_meter.py --video <file>.mp4` prints each new reading; `--image <file>.jpg` reads one frame.
 
 ## See also

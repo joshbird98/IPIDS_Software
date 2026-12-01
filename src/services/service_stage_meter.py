@@ -25,6 +25,10 @@ Telemetry (TOPIC_STAGE_METER_DATA on ZMQ_PORT_STAGE_METER_PUB, 10 times a second
     ion_beam.endstation.dose.*                     the dose being recorded: state, rb_charge (C),
                                                    rb_fluence (cm-2), rb_progress, rb_eta (s), the dark
                                                    current, stat_target_reached, stat_not_counting ...
+    ion_beam.endstation.dose_plan.*                the spot plan (src/core/dose_plan.py): its step, what the
+                                                   operator is to do (title, hero, text, values, buttons),
+                                                   the spots and their progress, rb_gain (k), rb_beam (the
+                                                   beam inferred), rb_cup, stat_recalibrate, stat_attention
 Pictures (TOPIC_STAGE_METER_IMAGE on ZMQ_PORT_STAGE_METER_IMG): [topic, JSON header, JPEG] twice a second,
 the display as the reader saw it; the whole frame after cmd_full_frame.
 
@@ -35,14 +39,25 @@ Commands (src/core/commands.py, subsystem "stage_meter"):
     ion_beam.endstation.dose.cmd_stop         "complete" or "aborted" (logged either way)
     ion_beam.endstation.dose.cmd_measure_dark seconds (beam off, bias on)
     ion_beam.endstation.dose.cmd_set_dark     amps
+    ion_beam.endstation.dose.cmd_plan_set     the plan {name, species, aperture_mm, beam_energy_keV,
+                                               edge_caliper_mm, caliper_inwards, drift_pct, recal_min, spots:
+                                               [{name, distance_mm, bias_kV, target_cm2, spot_mm, notes}], ...}
+    ion_beam.endstation.dose.cmd_plan_clear / cmd_plan_start / cmd_plan_stop
+    ion_beam.endstation.dose.cmd_plan_action  {action, step, value}: the operator's press in a step
     ion_beam.endstation.stage_meter.cmd_calibration  {r_shunt_ohm, offset_V, polarity, points, note}:
                                                saved as this PC's lab settings (config/lab/)
+    ion_beam.endstation.stage_meter.cmd_resistor     ohms: another resistor fitted (another current range),
+                                               the offset and polarity kept; saved the same way
     ion_beam.endstation.stage_meter.cmd_snapshot / cmd_full_frame / cmd_find_display
+
+The Faraday cup's current for the spot plan comes from the SMU's telemetry (ion_beam.beamline.faraday.smu
+.rb_current, its size, once the range has settled), whether the cup is in from the PLC's, and the analysing
+magnet's setpoint and readback (for parking the beam) from the magnet's.
 
 Files (in data/, or data_sim/ in the simulator): fluence/fluence_log.csv (one row per dose),
 fluence/readings/ (each dose's readings), stage_meter/readings/ (every confirmed reading, by day),
 stage_meter/snapshots/, stage_meter/reader_state.json (where the display is and how big, so a restart
-reads at once).
+reads at once), stage_meter/dose_plan.json (the spot plan and its progress).
 
     python src/services/service_stage_meter.py                  run (the service manager starts it)
     python src/services/service_stage_meter.py --image f.jpg    read one saved frame, print what it says
@@ -72,10 +87,12 @@ import zmq
 from src.core import lab_config, paths
 from src.core.commands import bind_retrying
 from src.core.device_service import DeviceService
+from src.core.dose_plan import PLAN_FILE, PlanError, PlanRunner
 from src.core.dose_recorder import FLUENCE_DIR, DoseRecorder, DoseSpec
 from src.core.log_setup import Throttle, setup_logging
-from src.core.network_map import (TOPIC_STAGE_METER_DATA, TOPIC_STAGE_METER_IMAGE, ZMQ_PORT_STAGE_METER_CMD,
-                                  ZMQ_PORT_STAGE_METER_IMG, ZMQ_PORT_STAGE_METER_PUB)
+from src.core.network_map import (TOPIC_MAGNET_DATA, TOPIC_PLC_DATA, TOPIC_SMU_DATA, TOPIC_STAGE_METER_DATA,
+                                  TOPIC_STAGE_METER_IMAGE, ZMQ_PORT_MAGNET_PUB, ZMQ_PORT_PLC_PUB, ZMQ_PORT_SMU_PUB,
+                                  ZMQ_PORT_STAGE_METER_CMD, ZMQ_PORT_STAGE_METER_IMG, ZMQ_PORT_STAGE_METER_PUB)
 from src.core.os_helper import harden_windows_process
 from src.core.paths import simulation_enabled
 from src.drivers import led_meter_ocr as ocr
@@ -83,6 +100,10 @@ from src.drivers import led_meter_ocr as ocr
 CONFIG_FILE = "stage_meter_config.json"
 METER = "ion_beam.endstation.stage_meter"
 DOSE = "ion_beam.endstation.dose"
+PLAN = "ion_beam.endstation.dose_plan"
+CUP = "ion_beam.beamline.faraday.smu"
+CUP_IN = "ion_beam.beamline.diagnostics.stat_fc_inserted"
+MAGNET = "ion_beam.beamline.magnet"
 STATE_DIR = os.path.join(paths.DATA_DIR, "stage_meter")
 CALIBRATION_KEYS = ("r_shunt_ohm", "offset_V", "polarity", "calibration")
 NO_FRAMES_S = 2.0               # no frame for this long: the camera isn't delivering
@@ -395,6 +416,20 @@ class StageMeterService(DeviceService):
             self.events.log_general(f"Dose of spot '{sp.spot}' carried on from before the service restarted: "
                                     f"paused, the time it was down booked as a gap - press Resume in the Stage "
                                     f"Meter panel to go on", severity="WARNING")
+        self.plan = PlanRunner(self.recorder, os.path.join(self.state_dir, PLAN_FILE), event=self._plan_event,
+                               meta=lambda: self._meta(None))
+        if self.plan.step == "interrupted":
+            self.events.log_general(f"Spot plan '{self.plan.plan.name}': spot {self.plan.spot.name} was being implanted "
+                                    f"when the service stopped - its dose is paused; the Stage Meter panel asks "
+                                    f"whether the stage is still at the spot", severity="WARNING")
+        self.sub = self.context.socket(zmq.SUB)     # the cup's current (SMU), whether it is in (PLC), the magnet
+        self.sub.setsockopt(zmq.LINGER, 0)
+        self.sub.setsockopt(zmq.RCVHWM, 50)
+        for endpoint in (ZMQ_PORT_SMU_PUB, ZMQ_PORT_PLC_PUB, ZMQ_PORT_MAGNET_PUB):
+            self.sub.connect(endpoint)
+        for topic in (TOPIC_SMU_DATA, TOPIC_PLC_DATA, TOPIC_MAGNET_DATA):
+            self.sub.setsockopt(zmq.SUBSCRIBE, topic)
+        self.sim_stage = None
         self.read_hist = deque()            # (frame time, read) over the last READ_RATE_S
         self.last_reading = None            # the newest frame's verdict
         self._t_rec = 0.0                   # the latest time given to the recorder (it only goes forward)
@@ -418,8 +453,11 @@ class StageMeterService(DeviceService):
         if self._make is not None:
             return self._make(self.cfg)
         if self.simulated:
-            from src.sim.stage_meter import FakeCamera
-            return FakeCamera(self.cfg)
+            from src.sim.smu import beam as beam_model
+            from src.sim.stage_meter import FakeCamera, SimStage
+            model = beam_model()
+            self.sim_stage = SimStage(position=lambda: self.plan.stage, bias=lambda: self.plan.bias_kV)
+            return FakeCamera(self.cfg, beam=lambda: self.sim_stage.current(model.beam_current()))
         from src.drivers.webcam import Webcam
         return Webcam(self.cfg["camera"])
 
@@ -469,7 +507,9 @@ class StageMeterService(DeviceService):
         if self._log_file is not None:
             self._log_file.close()
             self._log_file = None
+        self.plan.save()
         self.img_socket.close(0)
+        self.sub.close(0)
 
     def _r_text(self) -> str:
         return f"{float(self.cfg['r_shunt_ohm']) / 1e3:.3f} kOhm"
@@ -492,6 +532,7 @@ class StageMeterService(DeviceService):
         if f.update(reading.ok, reading.text, reading.value, t, reading.overrange):
             current = None if f.overrange else current_from_display(f.value, self.cfg)
             self.recorder.on_reading(current, f.t0, f.text, f.value, f.overrange)
+            self.plan.on_stage_reading(f.t0, current)
             self._log_reading(f.t0, f.text, f.value, current, "over range" if f.overrange else "")
         self._t_rec = max(self._t_rec, t)
         self.recorder.on_frame(self._t_rec, self._valid(t, True), f.t_conf)
@@ -519,8 +560,11 @@ class StageMeterService(DeviceService):
                     self.events.log_general(f"Stage meter: {self._camera_text()} isn't delivering frames ({why})"
                                             f"{Throttle.suffix(n)}", severity="WARNING")
             self._camera_ok = camera_ok
+        self._read_subs(now)
+        self.plan.tick(now)
         self._publish_meter(now, camera_ok)
         self._publish_dose(now)
+        self._publish_plan(now)
         self._send_picture()
 
     def publish_unknown(self):
@@ -528,8 +572,43 @@ class StageMeterService(DeviceService):
         now = time.time()
         self._t_rec = max(self._t_rec, now)
         self.recorder.on_frame(self._t_rec, False, self.filter.t_conf)
+        self._read_subs(now)
+        self.plan.tick(now)
         self._publish_meter(now, False)
         self._publish_dose(now)
+        self._publish_plan(now)
+
+    # ------------------------------------------------------------------ the spot plan
+    def _read_subs(self, now: float):
+        """The SMU's and the PLC's telemetry since the last loop: the cup's current, whether the cup is in."""
+        for _ in range(200):
+            try:
+                topic, payload = self.sub.recv_multipart(zmq.NOBLOCK)[:2]
+            except zmq.Again:
+                return
+            except (zmq.ZMQError, ValueError):
+                return
+            try:
+                d = orjson.loads(payload)
+            except orjson.JSONDecodeError:
+                continue
+            if topic == TOPIC_SMU_DATA:
+                i = d.get(f"{CUP}.rb_current")
+                ok = d.get(f"{CUP}.stat_range_settled") == 1.0 and not d.get(f"{CUP}.stat_comms_fail")
+                if ok and isinstance(i, (int, float)) and abs(i) < 1e-2:
+                    self.plan.on_cup(now, float(i))
+            elif topic == TOPIC_PLC_DATA and CUP_IN in d:
+                v = d.get(CUP_IN)
+                self.plan.on_cup(now, None, inserted=None if v is None else bool(v))
+            elif topic == TOPIC_MAGNET_DATA:
+                self.plan.on_magnet(now, d.get(f"{MAGNET}.sp_actual_current"), d.get(f"{MAGNET}.rb_current"))
+
+    def _plan_event(self, text: str, severity: str = "INFO"):
+        self.events.log_general(text, severity=severity)
+
+    def _publish_plan(self, now: float):
+        for key, value in self.plan.snapshot(now).items():
+            self.state[f"{PLAN}.{key}"] = value
 
     def _status_text(self, now: float, camera_ok: bool, valid: bool) -> str:
         if self.missing_cv:
@@ -691,6 +770,8 @@ class StageMeterService(DeviceService):
 
     # ------------------------------------------------------------------ doses
     def _on_record(self, rec: dict):
+        if getattr(self, "plan", None) is not None:
+            self.plan.on_record(rec)
         where = ("logged in data/fluence/fluence_log.csv" if not rec.get("log_error") else
                  f"NOT added to fluence_log.csv ({rec['log_error']}: is it open in Excel?) - kept in "
                  f"{rec.get('saved_to') or 'the event log only'}")
@@ -702,7 +783,7 @@ class StageMeterService(DeviceService):
 
     def _meta(self, cmd) -> dict:
         return {"r_shunt_ohm": float(self.cfg["r_shunt_ohm"]), "offset_mV": 1e3 * float(self.cfg.get("offset_V") or 0),
-                "source": cmd.origin or "manual"}
+                "source": (cmd.origin if cmd is not None else "") or "manual"}
 
     def _seconds(self, cmd, lo, hi, what):
         try:
@@ -715,10 +796,86 @@ class StageMeterService(DeviceService):
             return None
         return v
 
+    def _set_resistor(self, cmd):
+        """Another resistor across the meter: the current range changes (199.9 mV / R), the meter's offset and the
+        polarity don't. Kept as this PC's lab settings, as the calibration is, with a note in its record."""
+        if self.recorder.active:
+            cmd.reject("a dose is being recorded: change the resistor before or after it")
+            return
+        try:
+            r = float(cmd.value)
+        except (TypeError, ValueError):
+            cmd.reject("the resistor must be a number of ohms")
+            return
+        if not 1e3 <= r <= 1e10:
+            cmd.reject(f"{r:g} Ohm: the resistor must be between 1 kOhm and 10 GOhm")
+            return
+        old = float(self.cfg["r_shunt_ohm"])
+        cal = dict(self.cfg.get("calibration") or {})
+        cal["note"] = (f"resistor changed from {old / 1e3:.3f} to {r / 1e3:.3f} kOhm {time.strftime('%Y-%m-%d %H:%M')}"
+                       f" (not calibrated against the 6221 since)" + (f"; before: {cal['note']}" if cal.get("note")
+                                                                       else ""))[:400]
+        try:
+            current = lab_config.read(CONFIG_FILE)
+        except FileNotFoundError:
+            current = {}
+        except (OSError, ValueError) as e:
+            cmd.fail(f"{CONFIG_FILE} can't be read: {e}")
+            return
+        current.update({"r_shunt_ohm": r, "calibration": cal})
+        try:
+            lab_config.write_lab(CONFIG_FILE, current)
+        except OSError as e:
+            cmd.fail(f"the resistor couldn't be saved: {e}")
+            return
+        self.cfg.update({"r_shunt_ohm": r, "calibration": cal})     # (in place: the simulated camera shares it)
+        top = full_scale_current(self.cfg)
+        self.events.log_general(f"Stage meter: resistor {old / 1e3:.3f} -> {r / 1e3:.3f} kOhm: full scale now "
+                                f"{top * 1e9:.4g} nA, steps of {1e-4 / r * 1e9:.3g} nA - saved in config/lab/"
+                                f"{CONFIG_FILE}", metadata={"r_shunt_ohm": r, "was": old})
+        cmd.ok(f"resistor {r / 1e3:.3f} kOhm: full scale {top * 1e9:.4g} nA")
+
+    def _plan_command(self, cmd, leaf: str, now: float):
+        plan = self.plan
+        try:
+            if leaf == "cmd_plan_set":
+                warnings = plan.set_plan(cmd.value, now)
+                cmd.ok(f"plan '{plan.plan.name}' set: {len(plan.plan.spots)} spots" +
+                       (f" ({len(warnings)} warnings)" if warnings else ""))
+            elif leaf == "cmd_plan_clear":
+                plan.clear()
+                cmd.ok("plan cleared")
+            elif leaf == "cmd_plan_start":
+                cmd.ok(plan.start(now))
+            elif leaf == "cmd_plan_stop":
+                cmd.ok(plan.stop(now))
+            elif leaf == "cmd_plan_action":
+                v = cmd.value if isinstance(cmd.value, dict) else {"action": cmd.value}
+                action = str(v.get("action") or "")
+                if not action:
+                    cmd.reject("which action? {action, step, value}")
+                    return
+                cmd.ok(plan.act(action, v.get("value"), v.get("step"), now))
+            else:
+                cmd.reject(f"unsupported command '{leaf}'")
+        except PlanError as e:
+            cmd.reject(str(e))
+
     def handle_command(self, cmd, subsystem: str, leaf: str):
         now = time.time()
         rec = self.recorder
+        if subsystem == DOSE and leaf.startswith("cmd_plan_"):
+            self._plan_command(cmd, leaf, now)
+            return
         if subsystem == DOSE:
+            plan_dose = self.plan.running and rec.active and self.plan.spot is not None and \
+                self.plan.spot.record_id == rec.s.record_id
+            if leaf == "cmd_start" and self.plan.running:
+                cmd.reject("a spot plan is running: its steps start its doses (stop the plan for a dose of your own)")
+                return
+            if leaf == "cmd_stop" and plan_dose:
+                cmd.reject(f"this dose is spot {self.plan.spot.name}'s, of the spot plan: use Abort spot there")
+                return
             if leaf == "cmd_start":
                 if rec.active:
                     cmd.reject(f"a dose is being recorded already (spot '{rec.spec.spot}'): stop it first")
@@ -818,6 +975,8 @@ class StageMeterService(DeviceService):
                                     f"{CONFIG_FILE}", metadata=cal)
             cmd.ok(f"saved: R = {cal['r_shunt_ohm'] / 1e3:.3f} kOhm, offset {cal['offset_V'] * 1e3:+.3f} mV, "
                    f"polarity {cal['polarity']:+d}")
+        elif leaf == "cmd_resistor":
+            self._set_resistor(cmd)
         elif leaf in ("cmd_snapshot", "cmd_full_frame", "cmd_find_display"):
             if self.frames is None:
                 cmd.reject(self.missing_cv or "the camera isn't running")

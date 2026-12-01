@@ -11,6 +11,14 @@ the gap) kept apart, not added. Over range (more than full scale) is booked the 
 
     fluence (atoms/cm2) = (Q - I_dark t) / (|q| e) x atoms_per_ion / area
 
+A dose of a spot plan on a biased stage (src/core/dose_plan.py) counts k x (I - I_dark) instead: the stage
+then collects secondary electrons as well as the beam, and k (the Faraday cup's reading over the stage's,
+dark subtracted) is measured each time the stage goes in. Each stretch between two measurements keeps its
+own k; a stretch counted before its k is known (the few seconds the measurement takes) is added once it is.
+The k measured again when the stage comes out closes the stretch. If k moved one way between the two, the true
+fluence lies between the stretch counted with either: the record gives that range (fluence_low_cm2 and
+fluence_high_cm2), the live count being one end of it.
+
 Records go to data/fluence/fluence_log.csv (one row per spot) and the readings of each dose to
 data/fluence/readings/ (data_sim/ in the simulator: src/core/paths.py).
 
@@ -41,6 +49,9 @@ LOG_COLUMNS = [
     "magnification", "spot_mm", "area_cm2", "target_cm2", "fluence_cm2", "progress_pct", "charge_uC", "raw_charge_uC",
     "dark_nA", "dark_sd_nA", "mean_nA", "start", "end", "duration_s", "beam_s", "paused_s", "gap_s", "missed_uC_est",
     "overrange_s", "n_readings", "r_shunt_ohm", "offset_mV", "readings_file", "notes",
+    # spot plans (src/core/dose_plan.py)
+    "plan", "mode", "distance_mm", "caliper_mm", "gain", "fc_nA", "closing_check_pct", "fluence_low_cm2",
+    "fluence_high_cm2", "passes", "fluence_m1_cm2",
 ]
 
 
@@ -106,6 +117,10 @@ class _State:
     n_readings: int = 0
     notes: List[str] = field(default_factory=list)
     t_saved: Optional[float] = None
+    gain: Optional[float] = 1.0     # what (I - dark) is multiplied by now; None while its measurement is under way
+    N_pending: float = 0.0          # (I - dark) integrated while the gain was unknown (C)
+    gsegs: list = field(default_factory=list)   # stretches of one gain: {k, k_end, t0, t1, N, M}
+    gains: list = field(default_factory=list)   # each measurement of the gain (for the record)
 
 
 class DoseRecorder:
@@ -149,23 +164,42 @@ class DoseRecorder:
         """Close the open segment at t (integrate the reading held since seg_start)."""
         if self.seg_start is not None and self.I is not None and t > self.seg_start:
             dt = t - self.seg_start
-            self.s.Q += (self.I - self.s.dark_A) * dt
+            net = (self.I - self.s.dark_A) * dt
+            if self.s.gain is None:
+                self.s.N_pending += net
+            else:
+                self.s.Q += self.s.gain * net
             self.s.Q_raw += self.I * dt
             self.s.beam_s += dt
+            if self.s.gsegs:
+                g = self.s.gsegs[-1]
+                g["N"] += net
+                g["M"] += net * ((self.seg_start + t) / 2.0 - g["t0"])
+                g["t1"] = t
         self.seg_start = None
 
+    def _reopen(self, t):
+        """After closing at t mid-count: carry on counting from t."""
+        if self.s.state == "running" and self.I is not None and not self.over and self.gap_start is None:
+            self.seg_start = t
+
     # --- operator actions ---------------------------------------------------------------------------------
-    def start(self, spec: dict, t=None):
+    def start(self, spec: dict, t=None, dark_A=None, dark_sd_A=None, gain=1.0):
+        """dark_A: the dark current to subtract (default: the last one measured or set). gain: what (I - dark)
+        is multiplied by (a spot plan's biased stage), None if it is to be measured once counting has begun."""
         t = self.clock() if t is None else t
         if self.active:
             self.stop("aborted", t, note="replaced by a new dose", now=True)
         dark = self.s.dark_A if self.s.state == "idle" else 0.0
         dark_sd = self.s.dark_sd_A
-        if self.dark_last is not None:
+        if self.dark_last is not None and self.dark_last.get("dark_A") is not None:
             dark, dark_sd = self.dark_last["dark_A"], self.dark_last["sd_A"]
+        if dark_A is not None:
+            dark, dark_sd = float(dark_A), dark_sd_A
         self.s = _State(state="running", spec=asdict(DoseSpec.from_dict(spec)),
                         record_id=time.strftime("%Y%m%d_%H%M%S", time.localtime(t)), t_start=t, dark_A=dark,
-                        dark_sd_A=dark_sd)
+                        dark_sd_A=dark_sd, gain=None if gain is None else float(gain))
+        self.s.gsegs = [{"k": self.s.gain, "k_end": None, "t0": t, "t1": t, "N": 0.0, "M": 0.0}]
         self.recent = []
         self._open_readings(new=True)
         self.target_announced = False
@@ -249,15 +283,84 @@ class DoseRecorder:
 
     def set_dark(self, dark_A, sd_A=None, t=None):
         t = self.clock() if t is None else t
-        if self.s.state == "running":
+        if self.s.state == "running" and self.seg_start is not None:
             self._close(t)
-            if self.I is not None and not self.over and self.gap_start is None:
-                self.seg_start = t
+            self._reopen(t)
         self.s.dark_A, self.s.dark_sd_A = float(dark_A), sd_A
         self.dark_last = {"dark_A": float(dark_A), "sd_A": sd_A, "t": t, "n": None}
         if self.active:
             self.s.notes.append(f"dark set to {dark_A * 1e9:.3f} nA at +{t - self.s.t_start:.0f} s")
             self.save(t)
+
+    # --- the gain (a spot plan on a biased stage) -------------------------------------------------------------
+    def _split(self, t):
+        if self.s.state == "running" and self.seg_start is not None:
+            self._close(t)
+            self._reopen(t)
+
+    def set_gain(self, k, t=None, info=None):
+        """The gain is k from t on; a stretch waiting for it (pend_gain, or start with gain=None) gets it too."""
+        t = self.clock() if t is None else t
+        k = float(k)
+        self._split(t)
+        if self.s.gain is None:
+            self.s.Q += k * self.s.N_pending
+            self.s.N_pending = 0.0
+            if self.s.gsegs:
+                self.s.gsegs[-1]["k"] = k
+        elif self.active:
+            self.s.gsegs.append({"k": k, "k_end": None, "t0": t, "t1": t, "N": 0.0, "M": 0.0})
+        self.s.gain = k
+        if self.active:
+            self.s.gains.append(dict(info or {}, k=k, t=t))
+            self.save(t)
+
+    def pend_gain(self, t=None):
+        """A new stretch from t, its gain to be measured (the stage has come out and is going back in)."""
+        t = self.clock() if t is None else t
+        if not self.active:
+            return
+        self._split(t)
+        if self.s.gain is None and self.s.N_pending:     # (never measured: the last gain known will have to do)
+            k = self.gain_hint()
+            self.s.Q += k * self.s.N_pending
+            self.s.N_pending = 0.0
+            if self.s.gsegs:
+                self.s.gsegs[-1]["k"] = k
+            self.s.notes.append(f"a stretch counted with the previous k ({k:.4g}): its own wasn't measured")
+        self.s.gain = None
+        self.s.gsegs.append({"k": None, "k_end": None, "t0": t, "t1": t, "N": 0.0, "M": 0.0})
+        self.save(t)
+
+    def end_gain(self, k_end, info=None):
+        """The gain measured again as the stage came out, closing the latest stretch counted (for the bracket)."""
+        for g in reversed(self.s.gsegs):
+            if g["N"] or g["t1"] > g["t0"]:
+                g["k_end"] = float(k_end)
+                break
+        if self.active:
+            self.s.gains.append(dict(info or {}, k_end=float(k_end), t=self.clock()))
+
+    def gain_hint(self) -> float:
+        """The gain used for what is waiting for its own: the latest one measured (1 if none yet)."""
+        for g in reversed(self.s.gsegs):
+            if g.get("k") is not None:
+                return float(g["k"])
+        return 1.0
+
+    def charge_bounds(self):
+        """(low, high): the charge with each stretch counted with the smaller and the larger of its gain going in
+        and its gain coming out (where that was measured): the true charge lies between if the gain moved one way
+        across each stretch. None if no stretch's gain was measured coming out."""
+        lo = hi = 0.0
+        any_end = False
+        for g in self.s.gsegs:
+            k = g["k"] if g.get("k") is not None else self.gain_hint()
+            ks = (k, g["k_end"]) if g.get("k_end") is not None else (k, k)
+            any_end = any_end or g.get("k_end") is not None
+            lo += min(ks) * g["N"]
+            hi += max(ks) * g["N"]
+        return (lo, hi) if any_end else None
 
     def measure_dark(self, seconds, t=None):
         """Average the current for a while (beam off), then use it as the dark current. The average is over time
@@ -346,13 +449,25 @@ class DoseRecorder:
         self.gap_start = None
 
     # --- numbers --------------------------------------------------------------------------------------------
-    def charge(self, t=None):
-        t = self.clock() if t is None else t
-        q, q_raw = self.s.Q, self.s.Q_raw
+    def _totals(self, t):
+        """(charge of known gain, raw charge, (I - dark) waiting for its gain) up to t, the open segment in."""
+        q, q_raw, pend = self.s.Q, self.s.Q_raw, self.s.N_pending
         if self.s.state == "running" and self.seg_start is not None and self.I is not None:
             dt = max(0.0, t - self.seg_start)
-            q += (self.I - self.s.dark_A) * dt
+            net = (self.I - self.s.dark_A) * dt
+            if self.s.gain is None:
+                pend += net
+            else:
+                q += self.s.gain * net
             q_raw += self.I * dt
+        return q, q_raw, pend
+
+    def charge(self, t=None):
+        """(charge, raw charge): what waits for its gain counted with the latest gain known meanwhile."""
+        t = self.clock() if t is None else t
+        q, q_raw, pend = self._totals(t)
+        if pend:
+            q += self.gain_hint() * pend
         return q, q_raw
 
     def fluence(self, q=None):
@@ -405,18 +520,29 @@ class DoseRecorder:
             "dose.missed_uC_est": self.s.missed_C * 1e6, "dose.overrange_s": self.s.overrange_s,
             "dose.integrating": self.seg_start is not None, "dose.rate_nA": None if rate is None else rate * 1e9,
             "dose.n_readings": self.s.n_readings, "dose.notes": list(self.s.notes[-5:]),
-            "dose.last_record": self.last_record,
+            "dose.last_record": self.last_record, "dose.gain": self.s.gain if self.s.gain is not None else None,
+            "dose.gain_pending": self.s.gain is None,
         })
         return out
 
     def record(self, status, meta=None):
         sp = self.spec
         meta = meta or {}
-        q = self.s.Q
+        q = self.s.Q + (self.gain_hint() * self.s.N_pending if self.s.N_pending else 0.0)
         dur = (self.s.t_end or self.clock()) - self.s.t_start
         fmt = lambda t: time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(t)) if t else ""
         phi = self.fluence(q)
-        return {
+        gains = [g["k"] for g in self.s.gsegs if g.get("k") is not None]
+        plan_gain = any(abs(k - 1.0) > 1e-12 for k in gains) or len(self.s.gsegs) > 1
+        qb = self.charge_bounds()
+        extra = {k: meta.get(k, "") for k in ("plan", "mode", "distance_mm", "caliper_mm", "fc_nA",
+                                                "closing_check_pct", "passes")}
+        extra["gain"] = "; ".join(f"{k:.5g}" for k in gains) if plan_gain else ""
+        extra["fluence_low_cm2"] = f"{self.fluence(qb[0]):.5g}" if qb is not None else ""
+        m = float(sp.magnification or 1.0)                 # (the fluence per aperture area: on the spot it is / M^2)
+        extra["fluence_m1_cm2"] = "" if sp.area_cm2 else f"{phi * m * m:.5g}"
+        extra["fluence_high_cm2"] = f"{self.fluence(qb[1]):.5g}" if qb is not None else ""
+        return dict(extra, **{
             "record_id": self.s.record_id, "source": meta.get("source", "manual"), "status": status,
             "spot": sp.spot, "species": sp.species, "atoms_per_ion": sp.atoms_per_ion,
             "charge_per_ion": sp.charge_per_ion, "bias_kV": sp.bias_kV, "aperture_mm": sp.aperture_mm,
@@ -433,7 +559,7 @@ class DoseRecorder:
             "n_readings": self.s.n_readings, "r_shunt_ohm": meta.get("r_shunt_ohm", ""),
             "offset_mV": meta.get("offset_mV", ""), "readings_file": self._readings_name(),
             "notes": "; ".join([sp.notes] + self.s.notes if sp.notes else self.s.notes),
-        }
+        })
 
     # --- files ------------------------------------------------------------------------------------------------
     def _write_aside(self, rec) -> str:
@@ -499,9 +625,15 @@ class DoseRecorder:
             return
         t = self.clock() if t is None else t
         self.s.t_saved = t
-        q, q_raw = self.charge(t)
+        q, q_raw, pend = self._totals(t)
         st = asdict(self.s)
-        st.update({"Q": q, "Q_raw": q_raw, "beam_s": self.charge_time(t)})
+        st.update({"Q": q, "Q_raw": q_raw, "N_pending": pend, "beam_s": self.charge_time(t)})
+        if self.s.state == "running" and self.seg_start is not None and self.I is not None and st["gsegs"]:
+            g, t0 = st["gsegs"][-1], self.seg_start
+            net = (self.I - self.s.dark_A) * max(0.0, t - t0)
+            g["N"] += net
+            g["M"] += net * ((t0 + t) / 2.0 - g["t0"])
+            g["t1"] = max(g["t1"], t)
         try:
             os.makedirs(self.dir, exist_ok=True)
             tmp = os.path.join(self.dir, "active_dose.json.tmp")
@@ -570,6 +702,15 @@ def append_record(rec: dict, fluence_dir=FLUENCE_DIR):
             time.sleep(0.05)
     try:
         new = not os.path.exists(path)
+        if not new:
+            try:
+                with open(path, newline="") as f:
+                    header = next(csv.reader(f), None)
+            except OSError:
+                header = LOG_COLUMNS
+            if header and header != LOG_COLUMNS:       # (written before columns were added: start a new log)
+                os.replace(path, os.path.join(fluence_dir, f"fluence_log_until_{time.strftime('%Y%m%d_%H%M%S')}.csv"))
+                new = True
         with open(path, "a", newline="") as f:
             w = csv.DictWriter(f, fieldnames=LOG_COLUMNS, extrasaction="ignore")
             if new:

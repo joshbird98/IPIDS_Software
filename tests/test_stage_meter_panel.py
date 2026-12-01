@@ -212,3 +212,126 @@ def test_the_picture_arrives_on_its_own_port(panel, app, endpoint):
     finally:
         w.close_link()
         pub.close(0)
+
+
+PLAN_TAGS = "ion_beam.endstation.dose_plan"
+
+
+class Ticket:
+    """As src/core/commands.CommandTicket: done() a method, ok a property."""
+
+    def __init__(self, ok=True):
+        self._ok, self.created = ok, time.time()
+
+    def done(self):
+        return True
+
+    @property
+    def ok(self):
+        return self._ok
+
+
+class TicketCommands(FakeCommands):
+    """Sends that return a ticket (as the HMI's command thread does), taken or refused."""
+
+    def __init__(self, ok=True):
+        super().__init__()
+        self.ok = ok
+
+    def send_command(self, subsystem, tag, value, origin="hmi"):
+        self.sent.append((subsystem, tag, value))
+        return Ticket(self.ok)
+
+
+def plan_runner(tmp_path):
+    """A runner at a biased spot's insert step, the beam parked after a steady cup reading (the tests' world)."""
+    from tests.test_dose_plan import MagnetWorld, make, plan, press, run
+    world = MagnetWorld()
+    world, rec, runner, _ = make(tmp_path, plan(park_amu=27.5, sample_w_mm=8, sample_h_mm=11), world)
+    runner.act("start")
+    press(runner, "retracted")
+    press(runner, "bias_set")
+    run(world, rec, runner, 2.0)
+    press(runner, "on_peak")
+    press(runner, "park", world=world)
+    run(world, rec, runner, 3.0)
+    press(runner, "measure_dark")
+    assert run(world, rec, runner, 10.0, until=lambda: runner.step == "insert")
+    press(runner, "unpark", world=world)
+    run(world, rec, runner, 5.0)
+    press(runner, "park", world=world)
+    run(world, rec, runner, 1.0)
+    return runner, world
+
+
+def test_the_plan_section_shows_the_step_and_its_presses_move_the_magnet(app, tmp_path, monkeypatch):
+    from PyQt6.QtCore import QSettings
+
+    from src.gui.control.widgets import stage_meter_widget as smw
+    monkeypatch.setattr(smw, "read_log", lambda n=10: [])
+    runner, world = plan_runner(tmp_path)
+    cmds = TicketCommands()
+    w = smw.StageMeterWidget(cmds, settings=QSettings(str(tmp_path / "hmi.ini"), QSettings.Format.IniFormat),
+                             pictures=False)
+    w.resize(700, 1900)
+    w.show()
+    d = reading(**{f"{PLAN_TAGS}.{k}": v for k, v in runner.snapshot(world.t).items()})
+    w.update_telemetry(d)
+    app.processEvents()
+    sec = w.plan_section
+    assert sec.card.isVisible() and "insert the stage" in sec.lbl_title.text()
+    assert sec.lbl_hero.text() == "Caliper 28.00 mm" and not w.btn_start.isEnabled()
+    labels = [sec.button_grid.itemAt(k).widget().text() for k in range(sec.button_grid.count())]
+    assert "Stage at 28.00 mm: back to the peak" in labels
+    insert = next(b for b in d[f"{PLAN_TAGS}.buttons"] if b["action"] == "inserted")
+    sec._press(insert)
+    assert cmds.sent[0] == ("stage_meter", "ion_beam.endstation.dose.cmd_plan_action",
+                            {"action": "inserted", "step": "insert", "value": None})
+    assert cmds.sent[1] == ("magnet", "ion_beam.beamline.magnet.sp_requested_current", 23.5)    # (once taken)
+    refused = TicketCommands(ok=False)
+    w.cmd_thread = refused
+    sec._press(insert)
+    assert len(refused.sent) == 1                       # (refused: the magnet isn't moved)
+    view = sec.drawing.view
+    assert view["sample"] == {"w_mm": 8.0, "h_mm": 11.0, "beam_x_mm": None} and view["parking"]
+    assert view["spots"][0]["status"] == "active" and view["stage"] == "retracted"
+    w.close()
+
+
+def test_the_drawing_the_editor_and_the_resistor_dialog(app, tmp_path, monkeypatch):
+    from PyQt6.QtGui import QImage, QPainter
+
+    from src.core.dose_plan import check_plan
+    from src.gui.control.widgets.stage_plan_ui import LadderDialog, PlanDialog, ResistorDialog, SampleView
+    runner, world = plan_runner(tmp_path)
+    snap = runner.snapshot(world.t)
+    drawing = SampleView(min_height=200)
+    drawing.resize(420, 300)
+    for at, stage in ((None, "retracted"), (8.0, "inserted"), (0.0, "edge"), (None, "unknown")):
+        drawing.set_view({"sample": snap["sample"], "spots": snap["spots"], "beam_at_mm": at, "stage": stage,
+                          "spot": "A1", "parked": False, "edge_mm": 20.0})
+        img = QImage(420, 300, QImage.Format.Format_ARGB32)
+        drawing.render(QPainter(img))
+    dlg = PlanDialog(None, snap["definition"], snap["spots"])
+    p, _ = check_plan(dlg.plan())
+    assert p.sample_h_mm == 11.0 and p.park_amu == 27.5 and p.spots[0].distance_mm == 8.0
+    assert dlg.preview.view["spots"][0]["caliper_mm"] == pytest.approx(28.0)
+    ladder = LadderDialog(dlg)
+    ladder.sp_first.setValue(9.0)
+    ladder.sp_step.setValue(2.5)
+    ladder.sp_count.setValue(3)
+    ladder.sp_factor.setValue(2.0)
+    spots = ladder.spots()
+    assert [s["distance_mm"] for s in spots] == [9.0, 6.5, 4.0] and spots[2]["target_cm2"] == pytest.approx(4e17)
+    ladder.sp_count.setValue(5)
+    with pytest.raises(Exception, match="past the edge"):
+        ladder.spots()
+
+    from PyQt6.QtWidgets import QWidget
+    host, sent = QWidget(), []
+    host.send = lambda tag, value: sent.append((tag, value))
+    rd = ResistorDialog(host, {f"{METER}.cal_r_shunt_ohm": 509e3, f"{METER}.full_scale_current": 0.1999 / 509e3})
+    rd.cb.setCurrentIndex(rd.cb.findData(100e3))
+    assert "Full scale 2 µA, in steps of 1 nA (5.09 × the current range now)" in rd.lbl.text()
+    rd.save()
+    assert sent == [(f"{METER}.cmd_resistor", 100e3)]

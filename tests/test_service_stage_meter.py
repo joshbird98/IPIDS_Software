@@ -1,10 +1,12 @@
 """The stage meter service (src/services/service_stage_meter.py) on drawn webcam frames (src/sim/stage_meter.py):
 the current it reads, doses counted and logged, what it refuses, the calibration saved as this PC's lab settings,
-the camera lost during a dose (and the alarm flag), a restart in the middle of a dose, the pictures, and a PC
-without OpenCV."""
+the camera lost during a dose (and the alarm flag), a restart in the middle of a dose, the pictures, a PC
+without OpenCV, and a spot plan carried out through its commands (the Faraday cup's current published as the
+SMU's telemetry would be)."""
 import csv
 import json
 import os
+import threading
 import time
 
 import orjson
@@ -15,7 +17,8 @@ pytest.importorskip("cv2")
 
 from src.core import commands as C  # noqa: E402
 from src.core import lab_config  # noqa: E402
-from src.core.network_map import ZMQ_PORT_STAGE_METER_IMG, ZMQ_PORT_STAGE_METER_PUB  # noqa: E402
+from src.core.network_map import (TOPIC_SMU_DATA, ZMQ_PORT_SMU_PUB, ZMQ_PORT_STAGE_METER_IMG,  # noqa: E402
+                                  ZMQ_PORT_STAGE_METER_PUB)
 from tests.service_harness import ServiceThread, TelemetryTap  # noqa: E402
 
 METER = "ion_beam.endstation.stage_meter"
@@ -24,11 +27,48 @@ SPEC = {"spot": "A3", "species": "28Si-", "aperture_mm": 1.4, "magnification": 0
 
 
 class World:
-    """The beam on the sample and the faults, for the drawn camera."""
+    """The beam on the sample and the faults, for the drawn camera; with a spot plan (on_stage), the beam reaches
+    the sample only while the plan says the stage is in, and the cup behind it otherwise."""
 
     def __init__(self):
         self.beam = 0.0
         self.faults = set()
+        self.svc = None
+        self.on_stage = False
+
+    def stage_current(self):
+        if not self.on_stage:
+            return self.beam
+        inserted = self.svc is not None and self.svc.plan.stage in ("inserted", "moving")
+        return self.beam if inserted else 0.0
+
+    def cup_current(self):
+        inserted = self.svc is not None and self.svc.plan.stage in ("inserted", "moving")
+        return 0.0 if inserted else self.beam
+
+
+class FakeSmuPublisher:
+    """The SMU service's telemetry: the cup's current, settled, ten times a second."""
+
+    def __init__(self, world):
+        self.world, self.running = world, True
+        self.sock = zmq.Context.instance().socket(zmq.PUB)
+        self.sock.setsockopt(zmq.LINGER, 0)
+        C.bind_retrying(self.sock, ZMQ_PORT_SMU_PUB)
+        self.t = threading.Thread(target=self._run, daemon=True)
+        self.t.start()
+
+    def _run(self):
+        while self.running:
+            self.sock.send_multipart([TOPIC_SMU_DATA, orjson.dumps({
+                "ion_beam.beamline.faraday.smu.rb_current": -self.world.cup_current(),
+                "ion_beam.beamline.faraday.smu.stat_range_settled": 1.0, "timestamp": time.time()})])
+            time.sleep(0.1)
+        self.sock.close(0)
+
+    def stop(self):
+        self.running = False
+        self.t.join(2)
 
 
 @pytest.fixture
@@ -44,7 +84,7 @@ def stack(world, tmp_path, monkeypatch):
 
     def make(**kw):
         def camera(cfg):
-            return FakeCamera(cfg, beam=lambda: world.beam, faults=lambda: world.faults, seed=1)
+            return FakeCamera(cfg, beam=world.stage_current, faults=lambda: world.faults, seed=1)
         svc = StageMeterService(make_source=camera, state_dir=str(tmp_path / "stage_meter"),
                                 fluence_dir=str(tmp_path / "fluence"), **kw)
         svc.cfg["frames_per_s"] = 12.0
@@ -53,6 +93,7 @@ def stack(world, tmp_path, monkeypatch):
 
     def start():
         svc = make()
+        world.svc = svc
         started.append(ServiceThread(svc))
         return svc
     tap = TelemetryTap(ZMQ_PORT_STAGE_METER_PUB, prefix=METER)
@@ -255,3 +296,79 @@ def test_without_opencv_the_service_runs_says_why_and_still_records_doses(stack,
     r = request(client, f"{METER}.cmd_snapshot", True)
     assert r["status"] == C.REJECTED and "OpenCV" in r["reason"]
     assert request(client, f"{DOSE}.cmd_stop", "aborted")["status"] == C.OK
+
+
+PLAN_TAGS = "ion_beam.endstation.dose_plan"
+
+
+def test_a_spot_plan_through_the_service(stack, world):
+    """An unbiased spot: the steps pressed as the panel would, the cup's reading taken from the SMU's telemetry,
+    the stage's checked against it, the dose logged with the plan's columns; and the plan's own refusals."""
+    start, tap, client = stack
+    world.beam, world.on_stage = 100e-9, True
+    smu = FakeSmuPublisher(world)
+    try:
+        svc = start()
+        tap.wait_for(lambda d: d[f"{PLAN_TAGS}.loaded"] is False, timeout=5)
+        plan = {"name": "bench", "species": "28Si-", "aperture_mm": 1.4, "edge_caliper_mm": 20.0, "park_amu": None,
+                "spots": [{"name": "U1", "distance_mm": 6.0, "bias_kV": 0.0, "target_cm2": 2e14}]}
+        bad = request(client, f"{DOSE}.cmd_plan_set", dict(plan, spots=[]))
+        assert bad["status"] == C.REJECTED and "no spots" in bad["reason"]
+        assert request(client, f"{DOSE}.cmd_plan_set", plan)["status"] == C.OK
+        assert request(client, f"{DOSE}.cmd_plan_start", True)["status"] == C.OK
+        d = tap.wait_for(lambda d: d[f"{PLAN_TAGS}.step"] == "retract", timeout=3)
+        assert [b["action"] for b in d[f"{PLAN_TAGS}.buttons"]][0] == "retracted"
+        assert d[f"{PLAN_TAGS}.spots"][0]["caliper_mm"] == pytest.approx(26.0)
+        assert request(client, f"{DOSE}.cmd_start", SPEC)["status"] == C.REJECTED        # (the plan's doses only)
+
+        def press(step, action, value=None):
+            """In a step (once the telemetry shows it, as the panel would), a press."""
+            tap.wait_for(lambda d: d[f"{PLAN_TAGS}.step"] == step, timeout=8)
+            r = request(client, f"{DOSE}.cmd_plan_action", {"action": action, "step": step, "value": value})
+            assert r["status"] == C.OK, r
+            return r
+        stale = request(client, f"{DOSE}.cmd_plan_action", {"action": "bias_set", "step": "peak"})
+        assert stale["status"] == C.REJECTED and "earlier step" in stale["reason"]
+        press("retract", "retracted")
+        press("bias", "bias_set")
+        press("peak", "on_peak")
+        d = tap.wait_for(lambda d: d[f"{PLAN_TAGS}.step"] == "insert" and d[f"{PLAN_TAGS}.rb_cup_ref"], timeout=8)
+        assert d[f"{PLAN_TAGS}.rb_cup_ref"] == pytest.approx(100e-9, rel=0.01)
+        press("insert", "inserted")
+        d = tap.wait_for(lambda d: d[f"{PLAN_TAGS}.step"] == "target", timeout=20)
+        assert d[f"{DOSE}.stat_target_reached"] == 1.0
+        r = request(client, f"{DOSE}.cmd_stop", "complete")
+        assert r["status"] == C.REJECTED and "Abort spot" in r["reason"]
+        press("target", "retracting")
+        press("close_out", "retracted")
+        d = tap.wait_for(lambda d: d[f"{PLAN_TAGS}.step"] == "done", timeout=10)
+        spot = d[f"{PLAN_TAGS}.spots"][0]
+        assert spot["status"] == "done" and abs(spot["closing_check_pct"]) < 3.0
+        rec = tap.wait_for(lambda d: d[f"{DOSE}.last_record"], timeout=3)[f"{DOSE}.last_record"]
+        assert rec["plan"] == "bench" and rec["mode"] == "direct" and rec["caliper_mm"] == "26.000"
+        assert float(rec["fluence_cm2"]) >= 2e14 and rec["source"] == "plan"
+        press("done", "finish")
+        tap.wait_for(lambda d: d[f"{PLAN_TAGS}.running"] is False, timeout=3)
+        saved = json.load(open(os.path.join(svc.state_dir, "dose_plan.json")))
+        assert saved["plan"]["spots"][0]["status"] == "done"
+    finally:
+        smu.stop()
+
+
+def test_another_resistor_changes_the_range_and_is_kept_but_not_during_a_dose(stack, world):
+    start, tap, client = stack
+    world.beam = 100e-9
+    start()
+    reading(tap, 101.2e-9)
+    r = request(client, f"{METER}.cmd_resistor", 100e3)
+    assert r["status"] == C.OK and "full scale 1999 nA" in r["reason"]
+    d = reading(tap, 101.2e-9)                          # (the drawn meter follows: the same current read back)
+    assert d[f"{METER}.cal_r_shunt_ohm"] == 100e3 and d[f"{METER}.full_scale_current"] == pytest.approx(1.999e-6)
+    assert d[f"{METER}.rb_display"] == pytest.approx(101.2e-9 * 100e3 * 1e3, abs=0.1)
+    assert "resistor changed from 509.000 to 100.000 kOhm" in d[f"{METER}.cal_note"]
+    assert lab_config.read("stage_meter_config.json")["r_shunt_ohm"] == 100e3
+    for bad in ("x", 10.0, 1e11):
+        assert request(client, f"{METER}.cmd_resistor", bad)["status"] == C.REJECTED
+    assert request(client, f"{DOSE}.cmd_start", SPEC)["status"] == C.OK
+    r = request(client, f"{METER}.cmd_resistor", 509e3)
+    assert r["status"] == C.REJECTED and "dose" in r["reason"]

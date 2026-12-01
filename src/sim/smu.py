@@ -7,6 +7,8 @@ Gaussian peaks where the HMI mass-scan calibration (k = 1391.9, offset 0.223 A)
 expects them, so a mass scan in the simulator finds O, Si-28/29/30 and friends.
 The peaks scale with the source's extracted beam (the extraction current above its
 50 MOhm bleed), so nothing arrives until the source is running (see src/sim/plc.py).
+The cup is behind the sample: it reads nothing while the stage is in, as the stage meter's
+telemetry says (the spot plan's steps, src/sim/stage_meter.py), half at the sample's edge.
 
 Injected faults (SINDIE_SIM_FAULTS): smu_disconnect.
 """
@@ -37,15 +39,16 @@ class _BeamModel:
     run then ended with a segfault after every test had passed)."""
 
     def __init__(self):
-        from src.core.network_map import ZMQ_PORT_MAGNET_PUB, ZMQ_PORT_PLC_PUB
+        from src.core.network_map import ZMQ_PORT_MAGNET_PUB, ZMQ_PORT_PLC_PUB, ZMQ_PORT_STAGE_METER_PUB
         self.mag_a = 0.0
+        self.stage = "retracted"        # where the stage is, from the stage meter's telemetry
         self.energy_kev = 0.0
         self.extracted_ua = 0.0
         self.fc_inserted = None         # the Faraday cup's flags, from the PLC (None until known)
         self.fc_retracted = None
         self._stop = threading.Event()
-        self._t = threading.Thread(target=self._run, args=(ZMQ_PORT_MAGNET_PUB, ZMQ_PORT_PLC_PUB),
-                                   name="sim-beam", daemon=True)
+        self._t = threading.Thread(target=self._run, args=(ZMQ_PORT_MAGNET_PUB, ZMQ_PORT_PLC_PUB,
+                                                            ZMQ_PORT_STAGE_METER_PUB), name="sim-beam", daemon=True)
         self._t.start()
         atexit.register(self.close)
 
@@ -53,12 +56,13 @@ class _BeamModel:
         self._stop.set()
         self._t.join(timeout=2.0)
 
-    def _run(self, mag_ep, plc_ep):
+    def _run(self, mag_ep, plc_ep, stage_ep):
         ctx = zmq.Context()
         sub = ctx.socket(zmq.SUB)
         sub.setsockopt(zmq.SUBSCRIBE, b"")
         sub.connect(mag_ep)
         sub.connect(plc_ep)
+        sub.connect(stage_ep)
         try:
             while not self._stop.is_set():
                 if not sub.poll(200):
@@ -69,6 +73,8 @@ class _BeamModel:
                     continue
                 if "ion_beam.beamline.magnet.rb_current" in d:
                     self.mag_a = d["ion_beam.beamline.magnet.rb_current"] or 0.0
+                if "ion_beam.endstation.dose_plan.stage" in d:
+                    self.stage = d.get("ion_beam.endstation.dose_plan.stage") or "retracted"
                 if "ion_beam.beamline.diagnostics.stat_fc_retracted" in d:
                     self.fc_inserted = d.get("ion_beam.beamline.diagnostics.stat_fc_inserted")
                     self.fc_retracted = d.get("ion_beam.beamline.diagnostics.stat_fc_retracted")
@@ -83,8 +89,16 @@ class _BeamModel:
             ctx.term()
 
     def cup_out(self) -> bool:
-        """The Faraday cup out of the beam path, so the beam goes on to the sample (src/sim/stage_meter.py)."""
+        """The Faraday cup out of the beam path."""
         return bool(self.fc_retracted) and not self.fc_inserted
+
+    def stage_in(self) -> bool:
+        """The stage in the beam (the stage meter says so)."""
+        return self.stage in ("inserted", "moving")
+
+    def cup_current(self):
+        """What reaches the cup, behind the sample: nothing while the stage is in, half at its edge."""
+        return self.beam_current() * (0.0 if self.stage_in() else 0.5 if self.stage == "edge" else 1.0)
 
     def beam_current(self):
         e_ev = self.energy_kev * 1000.0
@@ -160,7 +174,7 @@ def make_fake_smu(base_class):
                 return None
             if "MEAS" in cmd.upper():
                 time.sleep(min(0.5, 2 * self._nplc / 50.0))
-                i = beam().beam_current() + random.gauss(0.0, 2e-11) + self._volt * 1e-12
+                i = beam().cup_current() + random.gauss(0.0, 2e-11) + self._volt * 1e-12
                 if abs(i) > 1.05 * self._range:
                     i = 9.91e37
                 v = self._volt if self.output_state else 0.0

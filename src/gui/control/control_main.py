@@ -503,6 +503,7 @@ class ControlMainWindow(QMainWindow):
         self.mass_scan_widget = PrecisionMassScannerWidget(self.cmd_thread, self.event_helper)
         # "Calculate & set amps" in the optics panel uses the mass scan's calibration
         self.optics_widget.mass_calibration = self.mass_scan_widget.current_calibration
+        self.stage_meter_widget.mass_calibration = self.mass_scan_widget.current_calibration
         self.subsystems["mass_scan"] = self.mass_scan_widget
         self.health_widget = SystemHealthWidget(self.cmd_thread, self.fault_engine)
         self.subsystems["health"] = self.health_widget

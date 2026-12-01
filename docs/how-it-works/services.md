@@ -15,7 +15,7 @@ Each service is a separate Python process in `src/services/`. The service manage
 | `service_magnet_psu` | Drives the analyser magnet supply: current setpoint (the voltage limit follows from it), output, degauss. Checks the coil resistance and follows the safety relay. | `MAGNET_DATA` | 50 ms |
 | `service_steerer_magnet_psu` | The same program for the X-steerer supply. The steerer isn't on the safety relay circuit, so this service's relay watch is its only interlock. | `STEEER_MAGNET_DATA` | 50 ms |
 | `service_smu` | The Keysight SMU on the Faraday cup: bias voltage, and the beam current with software auto-ranging. Follows the safety relay. | `SMU_DATA` | 100 ms, longer at high NPLC |
-| `service_stage_meter` | Reads the beam current on the sample off the stage meter's display through a webcam, and records doses (fluence): see [Stage Meter](../panels/stage-meter.md). The camera's pictures go out on a port of their own. | `STAGE_METER_DATA` | 100 ms; 15 frames a second read in a thread of its own |
+| `service_stage_meter` | Reads the beam current on the sample off the stage meter's display through a webcam, records doses (fluence), and carries out spot plans step by step with the operator: see [Stage Meter](../panels/stage-meter.md). The camera's pictures go out on a port of their own. | `STAGE_METER_DATA` | 100 ms; 15 frames a second read in a thread of its own |
 | `service_logger` | Records the device telemetry, 20 rows a second, to Parquet files. | none | 50 ms |
 | `service_data_compactor` | At 02:00 every night: day files, rollups and the OneDrive backup. | none | |
 | `service_events` | Writes every event to `data/events.db`. | none | |
@@ -129,6 +129,7 @@ Each service binds its own ZeroMQ PUB socket and publishes, every cycle, one mes
 | `service_alarms` | the nine device topics, `MANAGER`, `MONITOR_DATA`, `SEQUENCER_DATA` |
 | `service_plc` | `VACUUM_DATA`, `SPELLMAN_DATA`, `MAGNET_DATA`, `SRC_TURBO_DATA` |
 | Spellman, magnet, X-steerer and SMU services | `PLC_DATA` |
+| `service_stage_meter` | `SMU_DATA` (the Faraday cup's current, for a spot plan's k), `PLC_DATA` (whether the cup is in), `MAGNET_DATA` (the magnet's setpoint and readback, for parking the beam) |
 
 The HMI, the alarm service, the monitor and the sequencer judge each topic's freshness for themselves: a topic silent for longer than 2 s, or five times its usual interval if that is longer, is stale, and every value from it counts as unknown. The logger has its own rule (1 s): see [Data logging and storage](data-logging.md).
 

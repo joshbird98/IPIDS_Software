@@ -90,6 +90,9 @@ DEFAULT_CONFIG = {
         {"kind": "flag", "tag": "ion_beam.endstation.dose.stat_not_counting", "id": "dose.not_counting",
          "priority": 2, "message_key": "ion_beam.endstation.dose.not_counting_reason",
          "message": "A dose is running but the stage meter can't be read: its charge isn't being counted"},
+        {"kind": "flag", "tag": "ion_beam.endstation.dose_plan.stat_recalibrate", "id": "dose_plan.recalibrate",
+         "priority": 3, "message_key": "ion_beam.endstation.dose_plan.recalibrate_message",
+         "message": "Spot plan: measure k again in the Stage Meter panel (retract, the cup, back in)"},
         {"kind": "sequencer", "priority": 3},
     ],
     "overrides": {
