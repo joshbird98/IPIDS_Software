@@ -114,7 +114,7 @@ class SampleView(QWidget):
         qp.drawLine(QPointF(X(0), Y(0)), QPointF(X(W), Y(0)))
         qp.setPen(QPen(faint, 1, Qt.PenStyle.DashLine))
         qp.drawLine(QPointF(X(bx), Y(0) + 30), QPointF(X(bx), Y(H)))
-        at, parked, stage = v.get("beam_at_mm"), bool(v.get("parked")), v.get("stage") or "unknown"
+        at, parked, stage = v.get("beam_at_mm"), bool(v.get("parked")), v.get("stage")   # (None, '': the editor's)
         current = v.get("spot")
         widest = max([float(s.get("footprint_mm") or s.get("spot_mm") or 1.0) for s in spots] + [1.0])
         if at is not None and not parked and at > 0 and not v.get("parking"):     # swept on the way in and out

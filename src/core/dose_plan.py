@@ -516,9 +516,11 @@ class PlanRunner:
         vals = [I for tt, I in self.st if t0 <= tt <= t1]
         return _median(vals), len(vals)
 
-    def stage_slope(self, t):
-        """The stage reading's drift (A per minute) over the last SLOPE_S (a straight line through it)."""
-        pts = [(tt, I) for tt, I in self.st if tt >= t - SLOPE_S]
+    def stage_slope(self, t, since=None):
+        """The stage reading's drift (A per minute) over the last SLOPE_S, or since `since` (the bias set) if that is
+        later: a straight line through it. None until there are 30 s of readings."""
+        t0 = t - SLOPE_S if since is None else max(t - SLOPE_S, since + 2.0)
+        pts = [(tt, I) for tt, I in self.st if tt >= t0]
         if len(pts) < 8 or pts[-1][0] - pts[0][0] < 0.5 * SLOPE_S:
             return None
         n = len(pts)
@@ -1317,8 +1319,10 @@ class PlanRunner:
                          "with no beam at all. Let the stage reading settle (the drift below), then measure. The dark "
                          "is subtracted from the stage current before k is formed.")
             magnet_value()
-            slope = self.stage_slope(t)
-            if slope is not None:
+            slope = self.stage_slope(t, since=self.bias_t)
+            if slope is None:
+                value("Drift", "being measured (30 s of readings since the bias was set)")
+            else:
                 settled = abs(slope) <= max(0.1e-9, 0.01 * abs(st_now or 0.0))
                 value("Drift", f"{slope * 1e9:+.2f} nA/min " + ("(settled)" if settled else "(still settling)"),
                       "ok" if settled else "warn")
