@@ -13,6 +13,7 @@ The configuration files in `config/` and what reads them, the tag registry built
 | `vac_gauges_config.json` | for each gauge controller: the gauge names, and each relay's channel and on and off points; the rapid-rise threshold; which relays are wired into the safety relay's loop (`system_interlocks.safety_loop_relays`, below); gauges judged by a software trip with a ride-through (`system_interlocks.software_trips`, below) | `service_vac_gauge_controllers`, the registry builder, the HMI's Interlocks panel (re-read within a few seconds of a change) |
 | `magnet_config.json`, `steerer_magnet_config.json` | maximum current, voltage and power; the coil resistance checks; the degauss steps and step time | the magnet services, the registry builder |
 | `smu_config.json` | the bias voltage range and the compliance current | `service_smu`, the registry builder |
+| `stage_meter_config.json` | the stage meter's webcam, the display reader, the meter's resistor, offset and polarity (the panel's **Calibrate...** saves these as lab settings), and the dose recording's timing: see [Stage Meter](../panels/stage-meter.md) | `service_stage_meter` |
 | `logger_config.json` | the logger's row rate, chunk interval and crash-journal interval | `service_logger` |
 | `readback_tolerance.json` | the readback tolerance rules | `service_monitor`, which reloads it within a few seconds of a change |
 | `alarm_config.json` | the alarm rules and overrides | `service_alarms` |
@@ -197,6 +198,7 @@ Values only. Keys can't be added, removed or renamed, because the services look 
 | `magnet_config.json` | `service_magnet_psu` |
 | `steerer_magnet_config.json` | `service_steerer_magnet_psu` |
 | `smu_config.json` | `service_smu` |
+| `stage_meter_config.json` | `service_stage_meter` |
 | `mpd_config.json` | `service_spellman_mpd` |
 | `vac_gauges_config.json` | `service_vac_gauge_controllers` |
 | `plc_config.json` | `service_plc` |

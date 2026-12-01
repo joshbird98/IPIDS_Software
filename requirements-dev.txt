@@ -5,6 +5,10 @@
 -r requirements.txt
 pytest==9.1.1
 pytest-timeout==2.4.0
+# The stage meter's webcam reader (service_stage_meter) and its tests. Not in requirements.txt: a new
+# package there stops the launcher installing an update, so the lab PC has it installed by hand
+# (docs/panels/stage-meter.md, "OpenCV on the lab PC"); without it the service runs and says so.
+opencv-python-headless==5.0.0.93
 
-# Some one-off scripts also need: opencv-python (testing/stills_from_videos.py), pyarrow
-# (testing/log_reader.py), mendeleev (src/utils/build_element_database.py)
+# Some one-off scripts also need: pyarrow (testing/log_reader.py), mendeleev
+# (src/utils/build_element_database.py); testing/stills_from_videos.py uses OpenCV too

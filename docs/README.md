@@ -35,6 +35,7 @@ In the HMI, press **F1** with the mouse over a panel to open that panel's page. 
     - [TESS Ion Source Control](panels/ion-source.md)
     - [Beamline Optics](panels/beamline-optics.md)
     - [Faraday Cup & SMU](panels/faraday-cup-smu.md)
+    - [Stage Meter](panels/stage-meter.md)
     - [Current Monitoring](panels/current-monitoring.md)
     - [Mass Scan](panels/mass-scan.md)
     - [Optimiser](panels/optimiser.md)

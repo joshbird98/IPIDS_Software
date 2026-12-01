@@ -713,7 +713,7 @@ def test_each_diagram_is_the_other_view_of_its_panel(hmi, app):
         assert hmi._dock_of[diagram] is dock
         views.buttons["list"].click()
     titles = [a.text() for a in hmi.view_menu.actions()[0].menu().actions()]
-    assert len(titles) == len(hmi._docks) == 14
+    assert len(titles) == len(hmi._docks) == 15
     assert not any("Diagram" in t for t in titles)
     assert all(b.focusPolicy() == Qt.FocusPolicy.NoFocus for v in hmi._views.values() for b in v.buttons.values())
 

@@ -34,6 +34,9 @@ config/workspace_profiles.json
 config/workspace_profiles.json.tmp
 data/exports/
 data/scans/
+# The stage meter's dose records, readings, snapshots and reader state (service_stage_meter)
+data/fluence/
+data/stage_meter/
 FaultLogs/
 SystemLogs/
 SystemLogsBin/

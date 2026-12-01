@@ -16,7 +16,7 @@ PORT_OFFSET = int(getenv("PORT_OFFSET", "0") or 0)
 
 # Ports added after a config file was written fall back to these defaults.
 _DEFAULT_PORTS = {"monitor_pub": 5576, "sequencer_pub": 5577, "sequencer_cmd": 5578, "alarms_pub": 5579,
-                  "alarms_cmd": 5580}
+                  "alarms_cmd": 5580, "stage_meter_pub": 5581, "stage_meter_cmd": 5582, "stage_meter_img": 5583}
 
 
 def _endpoint(name: str) -> str:
@@ -112,6 +112,12 @@ ZMQ_PORT_SEQUENCER_CMD = _endpoint("sequencer_cmd")
 ZMQ_PORT_ALARMS_PUB = _endpoint("alarms_pub")
 ZMQ_PORT_ALARMS_CMD = _endpoint("alarms_cmd")
 
+# Stage current meter read by a webcam, and dose recording (service_stage_meter.py); its camera
+# pictures on a port of their own, so nothing else that subscribes to its data receives them
+ZMQ_PORT_STAGE_METER_PUB = _endpoint("stage_meter_pub")
+ZMQ_PORT_STAGE_METER_CMD = _endpoint("stage_meter_cmd")
+ZMQ_PORT_STAGE_METER_IMG = _endpoint("stage_meter_img")
+
 # Port of the service manager's single-instance lock (plain TCP, not ZMQ); moved down by the
 # offset so a test/simulation stack has its own lock
 def manager_lock_port(offset: int = None) -> int:
@@ -134,6 +140,7 @@ COMMAND_ENDPOINTS = {
     "manager": ZMQ_PORT_MANAGER_CMD,
     "sequencer": ZMQ_PORT_SEQUENCER_CMD,
     "alarms": ZMQ_PORT_ALARMS_CMD,
+    "stage_meter": ZMQ_PORT_STAGE_METER_CMD,
 }
 
 # --- ZMQ Topics ---
@@ -150,4 +157,6 @@ TOPIC_STEERER_MAGNET_DATA = b"STEEER_MAGNET_DATA"
 TOPIC_MONITOR_DATA = b"MONITOR_DATA"
 TOPIC_SEQUENCER_DATA = b"SEQUENCER_DATA"
 TOPIC_ALARMS_DATA = b"ALARMS_DATA"
+TOPIC_STAGE_METER_DATA = b"STAGE_METER_DATA"
+TOPIC_STAGE_METER_IMAGE = b"STAGE_METER_IMAGE"
 TOPIC_MANAGER = b"MANAGER"

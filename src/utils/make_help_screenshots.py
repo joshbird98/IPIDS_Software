@@ -39,6 +39,7 @@ PANELS = {
     "SourceDock": ("panel-ion-source", 780, 540),
     "OpticsDock": ("panel-beamline-optics", 780, 700),
     "FaradaySmuDock": ("panel-faraday-cup-smu", 700, 560),
+    "StageMeterDock": ("panel-stage-meter", 720, 1500),
     "CurrentMonDock": ("panel-current-monitoring", 800, 330),
     "MassScanDock": ("panel-mass-scan", 1180, 600),
     "OptimiserDock": ("panel-optimiser", 800, 640),
@@ -355,7 +356,9 @@ class Shooter:
 
         self.shoot_overview()
         self.shoot_viewer()
+        self.start_dose()
         self.shoot_panels()
+        self.stop_dose()
         self.shoot_diagrams()
         self.shoot_dialogs()
         self.shoot_launcher()
@@ -365,6 +368,45 @@ class Shooter:
         self.viewer.close()
         self.cache.stop()
         print(f"Saved {len(self.saved)} pictures in {self.out}")
+
+    def start_dose(self):
+        """A dose running in the Stage Meter panel for its picture, after a short one logged. The beam lands on
+        the sample (the simulated Faraday cup is out of the beam path); Si-28 would be over the meter's range,
+        so the magnet goes to Si-29."""
+        w, view, opt = self.hmi.stage_meter_widget, self.view, self.hmi.optics_widget
+        self.hmi.optics_dock.raise_()
+        self.wait(opt.btn_calc_mass.isEnabled, 10, "CALCULATE & SET AMPS")
+        opt.sp_mass.setValue(29.0)
+        opt.btn_calc_mass.click()
+        self.hmi.src_dock.raise_()
+        if not self.wait(lambda: view.get("ion_beam.endstation.stage_meter.stat_valid") == 1.0 and
+                         (view.get("ion_beam.endstation.stage_meter.rb_current") or 0) > 5e-9, 40,
+                         "Si-29 read on the stage meter"):
+            return
+        self.send("ion_beam.endstation.dose.cmd_set_dark", 1.2e-9)      # (as if measured with the beam blanked)
+        for spot, target, seconds in (("A2", "", 6.0), ("A3", "1e15", 25.0)):
+            w.ed_spot.setText(spot)
+            w.ed_species.setText("29Si-")
+            w.sp_atoms.setValue(1)
+            w.sp_aperture.setValue(1.4)
+            w.sp_mag.setValue(0.792)
+            w.ed_target.setText(target)
+            w.sp_bias.setValue(30.0)
+            w.ed_notes.setText("")
+            self.spin(0.5)
+            w.btn_start.click()
+            self.wait(lambda: view.get("ion_beam.endstation.dose.stat_counting") == 1.0, 10, f"dose {spot} counting")
+            self.spin(seconds)
+            if spot == "A2":
+                self.send("ion_beam.endstation.dose.cmd_stop", "complete")
+                self.wait(lambda: view.get("ion_beam.endstation.dose.stat_active") == 0.0, 10, "dose A2 logged")
+                self.spin(1.0)
+        w.cb_span.setCurrentIndex(0)                                     # (2 min: the trend so far)
+
+    def stop_dose(self):
+        self.send("ion_beam.endstation.dose.cmd_stop", "aborted")
+        self.wait(lambda: self.view.get("ion_beam.endstation.dose.stat_active") == 0.0, 10, "dose stopped")
+        self.put_mass_on_the_cup(28.0)
 
     def put_mass_on_the_cup(self, amu):
         opt = self.hmi.optics_widget

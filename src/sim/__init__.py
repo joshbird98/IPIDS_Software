@@ -26,6 +26,8 @@ process through the environment variable SINDIE_SIM_FAULTS. Known faults:
     vacuum_lossy_bus    the gauge bus loses one read in five, and answers nothing for 4 s every minute
     safety_loop_open    a door, ESO or key switch open in the safety relay's hardwired loop
     air_low             compressed air pressure switch open
+    stage_meter_no_camera  the stage meter's webcam gives no frames (unplugged)
+    stage_meter_dark    the stage meter's display can't be read (dark: a flat battery, something in front)
 """
 import math
 import os
@@ -56,6 +58,8 @@ FAULT_DESCRIPTIONS = {
     "vacuum_lossy_bus": "gauge bus loses 1 read in 5, and answers nothing for 4 s every minute (as the lab's)",
     "safety_loop_open": "a door, an ESO or the key switch open (the safety relay won't close)",
     "air_low": "compressed air pressure low (the gate valve closes, the safety relay drops)",
+    "stage_meter_no_camera": "the stage meter's webcam gives no frames (unplugged)",
+    "stage_meter_dark": "the stage meter's display can't be read (dark: a flat battery, something in front)",
 }
 KNOWN_FAULTS = tuple(FAULT_DESCRIPTIONS)
 _file_cache = {"checked": 0.0, "mtime": None, "faults": frozenset()}

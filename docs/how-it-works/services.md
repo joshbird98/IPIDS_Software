@@ -4,7 +4,7 @@ The Python services behind the HMI: what each one does, how the service manager 
 
 ## The services
 
-Each service is a separate Python process in `src/services/`. The service manager starts thirteen of them.
+Each service is a separate Python process in `src/services/`. The service manager starts fourteen of them.
 
 | Service | What it does | Publishes | Cycle |
 |---|---|---|---|
@@ -15,6 +15,7 @@ Each service is a separate Python process in `src/services/`. The service manage
 | `service_magnet_psu` | Drives the analyser magnet supply: current setpoint (the voltage limit follows from it), output, degauss. Checks the coil resistance and follows the safety relay. | `MAGNET_DATA` | 50 ms |
 | `service_steerer_magnet_psu` | The same program for the X-steerer supply. The steerer isn't on the safety relay circuit, so this service's relay watch is its only interlock. | `STEEER_MAGNET_DATA` | 50 ms |
 | `service_smu` | The Keysight SMU on the Faraday cup: bias voltage, and the beam current with software auto-ranging. Follows the safety relay. | `SMU_DATA` | 100 ms, longer at high NPLC |
+| `service_stage_meter` | Reads the beam current on the sample off the stage meter's display through a webcam, and records doses (fluence): see [Stage Meter](../panels/stage-meter.md). The camera's pictures go out on a port of their own. | `STAGE_METER_DATA` | 100 ms; 15 frames a second read in a thread of its own |
 | `service_logger` | Records the device telemetry, 20 rows a second, to Parquet files. | none | 50 ms |
 | `service_data_compactor` | At 02:00 every night: day files, rollups and the OneDrive backup. | none | |
 | `service_events` | Writes every event to `data/events.db`. | none | |
@@ -40,7 +41,7 @@ The manager starts the services in four tiers, 2 s apart, so that each finds wha
 |---|---|
 | 0 | `service_events`, `service_logger`, `service_data_compactor` |
 | 1 | `service_plc`, `service_monitor`, `service_alarms` |
-| 2 | the gauge, turbo, magnet, X-steerer, Spellman and SMU services |
+| 2 | the gauge, turbo, magnet, X-steerer, Spellman, SMU and stage meter services |
 | 3 | `service_sequencer` |
 
 Only one manager can run per set of ports: a second one stops at once with a CRITICAL event. When the manager is stopped (Ctrl+C, Ctrl+Break or a terminate signal), it stops every service. When it starts, it kills service processes left over from an earlier manager of the same installation (same port offset, same real or simulated mode), not those of another, so the simulator or the tests can't stop the real system's services.
@@ -55,6 +56,7 @@ Every service sends a heartbeat to the manager every 0.5 s (the compactor every 
 | `service_spellman_mpd` | 2.5 s |
 | magnet, X-steerer, monitor, alarms and sequencer services | 3.0 s |
 | `service_smu` | 10 s |
+| `service_stage_meter` | 5.0 s, with 20 s to start |
 | `service_data_compactor` | 215 s, with 215 s to start |
 
 A restart waits a little longer each time: 2, 5, 10, 30, 60, 120 and then 300 s for every further attempt. A service that then runs for 120 s starts again from the shortest wait. A service whose device is unplugged doesn't need restarting: it carries on heartbeating and reports the device as not connected.
@@ -75,7 +77,7 @@ The manager takes three commands: **Stop** (kill it and keep it stopped), **Star
 
 ## Device services
 
-The seven hardware services (PLC, gauges, turbo, Spellman, magnet, X-steerer, SMU) share one base class, `DeviceService` in `src/core/device_service.py`. Each runs one loop, once per cycle:
+The eight hardware services (PLC, gauges, turbo, Spellman, magnet, X-steerer, SMU, stage meter) share one base class, `DeviceService` in `src/core/device_service.py`. Each runs one loop, once per cycle:
 
 1. connect, if not connected, with a growing wait between attempts;
 2. read the safety relay state from the PLC telemetry (the services that follow the relay);
@@ -97,6 +99,7 @@ A failed connection is logged once, then at most once a minute. A command that r
 | `service_spellman_mpd` | A supply that doesn't answer its status query within 1 s gets `stat_comms_fail` and unknown readbacks. Each bus reconnects on its own. | 1, 2, 5, 10 s |
 | `service_magnet_psu`, `service_steerer_magnet_psu` | `stat_comms_fail` set, readbacks unknown. A supply that hasn't reported its nominal ratings takes only 0 A and output off. | 0.5, 1, 2, 5 s |
 | `service_smu` | Disconnects after 3 query timeouts; `stat_comms_fail`, readbacks unknown. After reconnecting, the bias is put back only if fresh PLC data confirms the relay is on. | 1, 2, 5, 10 s |
+| `service_stage_meter` | The camera is optional equipment, so this isn't a comms failure: `stat_no_camera` is set, the current unknown, and the service logs it once a quarter of an hour. The camera's own thread opens it again every 2 s. A dose running meanwhile isn't counted: the time is booked as a gap, and after 3 s `ion_beam.endstation.dose.stat_not_counting` raises an alarm. Without OpenCV on the PC the service runs, says so (`stat_no_opencv`), and still takes dose commands. | the camera's thread: every 2 s |
 
 ### Spellman arc detection
 
@@ -120,9 +123,10 @@ Each service binds its own ZeroMQ PUB socket and publishes, every cycle, one mes
 
 | Listener | Listens to |
 |---|---|
-| HMI | all twelve publishers: the eight device topics, `MANAGER`, `MONITOR_DATA`, `SEQUENCER_DATA`, `ALARMS_DATA` |
-| `service_logger`, the data viewer, `service_monitor`, `service_sequencer` | the eight device topics: `PLC_DATA`, `VACUUM_DATA`, `SRC_TURBO_DATA`, `SPELLMAN_DATA`, `MAGNET_DATA`, `STEEER_MAGNET_DATA`, `SMU_DATA`, `ADAM_DATA` |
-| `service_alarms` | the eight device topics, `MANAGER`, `MONITOR_DATA`, `SEQUENCER_DATA` |
+| HMI | all thirteen publishers: the nine device topics, `MANAGER`, `MONITOR_DATA`, `SEQUENCER_DATA`, `ALARMS_DATA`; and the Stage Meter panel the camera's pictures (`STAGE_METER_IMAGE`), while it can be seen |
+| `service_logger`, the data viewer, `service_sequencer` | the nine device topics: `PLC_DATA`, `VACUUM_DATA`, `SRC_TURBO_DATA`, `SPELLMAN_DATA`, `MAGNET_DATA`, `STEEER_MAGNET_DATA`, `SMU_DATA`, `ADAM_DATA`, `STAGE_METER_DATA` |
+| `service_monitor` | the eight device topics above but `STAGE_METER_DATA` |
+| `service_alarms` | the nine device topics, `MANAGER`, `MONITOR_DATA`, `SEQUENCER_DATA` |
 | `service_plc` | `VACUUM_DATA`, `SPELLMAN_DATA`, `MAGNET_DATA`, `SRC_TURBO_DATA` |
 | Spellman, magnet, X-steerer and SMU services | `PLC_DATA` |
 
@@ -157,7 +161,7 @@ Commands are acknowledged: every request gets exactly one reply. Each service bi
 |---|---|
 | device services | 0.5 s |
 | `service_smu` | 0.5 s + 0.1 s × NPLC |
-| `service_sequencer` | 1.0 s |
+| `service_sequencer`, `service_stage_meter` | 1.0 s |
 | the service manager, `service_alarms` | 2.0 s |
 
 **Routing.** A sender finds the service for a tag from the tag registry (each tag's `source`), and falls back on the tag's name.
@@ -241,6 +245,7 @@ Every program connects on the PC's loopback address (`tcp://127.0.0.1`). The por
 | `monitor_pub` | 5576 | `MONITOR_DATA` |
 | `sequencer_pub`, `sequencer_cmd` | 5577, 5578 | `SEQUENCER_DATA`; recipe, mass scan and optimiser commands |
 | `alarms_pub`, `alarms_cmd` | 5579, 5580 | `ALARMS_DATA`; acknowledge, shelve, unshelve, reset first-out |
+| `stage_meter_pub`, `stage_meter_cmd`, `stage_meter_img` | 5581, 5582, 5583 | `STAGE_METER_DATA`; dose and calibration commands; the camera's pictures (`STAGE_METER_IMAGE`: a JSON header and a JPEG) |
 
 The service manager also holds TCP port 65432 on localhost (less the port offset) as its single-instance lock. A change to `network_config.json` needs the service manager and the HMI restarted by hand: see [Configuration files and the config editor](../engineering/configuration.md).
 
@@ -258,6 +263,7 @@ The service manager also holds TCP port 65432 on localhost (less the port offset
 | X-steerer magnet supply (same model) | Modbus RTU frames over TCP | 192.168.1.14:5025 | `service_steerer_magnet_psu` |
 | Keysight B2900-series SMU | SCPI over TCP | 192.168.1.12:5025 | `service_smu` |
 | ADAM-6017 current monitor | Modbus TCP and UDP | 192.168.1.13:502 | not started |
+| Lascar EM32-1B-LED panel meter across 509 kΩ in the sample's bias lead, watched by a USB webcam | the camera through OpenCV (DirectShow) | camera 0 (`config/stage_meter_config.json`) | `service_stage_meter` |
 
 The addresses are in `config/network_config.json`. The serial settings of the Waveshare bridges aren't recorded in the software.
 

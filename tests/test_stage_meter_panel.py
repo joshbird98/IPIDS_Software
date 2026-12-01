@@ -1,0 +1,214 @@
+"""The Stage Meter panel (src/gui/control/widgets/stage_meter_widget.py) from telemetry: what it shows offline,
+reading, over range and during a dose; the commands its buttons send; the calibration dialog's fit; the
+pictures; the trend kept while it is hidden."""
+import time
+
+import orjson
+import pytest
+import zmq
+from PyQt6.QtWidgets import QApplication, QMessageBox
+
+from src.core.commands import bind_retrying
+
+METER = "ion_beam.endstation.stage_meter"
+DOSE = "ion_beam.endstation.dose"
+
+
+@pytest.fixture(scope="module")
+def app():
+    return QApplication.instance() or QApplication([])
+
+
+class FakeCommands:
+    def __init__(self):
+        self.sent = []
+
+    def send_command(self, subsystem, tag, value):
+        self.sent.append((subsystem, tag, value))
+
+
+@pytest.fixture
+def panel(app, tmp_path, monkeypatch):
+    from PyQt6.QtCore import QSettings
+
+    from src.gui.control.widgets import stage_meter_widget as smw
+    monkeypatch.setattr(smw, "read_log", lambda n=10: [])
+    cmds = FakeCommands()
+    settings = QSettings(str(tmp_path / "hmi.ini"), QSettings.Format.IniFormat)
+    w = smw.StageMeterWidget(cmds, settings=settings, pictures=False)
+    w.resize(700, 1600)
+    w.show()
+    app.processEvents()
+    yield w, cmds
+    w.close()
+    w.deleteLater()
+    app.processEvents()
+
+
+def reading(**extra):
+    d = {f"{METER}.stat_valid": 1.0, f"{METER}.rb_current": 61.3e-9, f"{METER}.rb_display": 31.2,
+         f"{METER}.held_current": 61.3e-9, f"{METER}.display_text": "31.2", f"{METER}.seq": 7,
+         f"{METER}.reading_ts": time.time(), f"{METER}.rb_age": 0.1, f"{METER}.stat_overrange": 0.0,
+         f"{METER}.stat_no_camera": 0.0, f"{METER}.stat_no_opencv": 0.0, f"{METER}.status": "",
+         f"{METER}.rb_fps": 15.0, f"{METER}.rb_read_rate": 0.97, f"{METER}.cal_r_shunt_ohm": 509000.0,
+         f"{METER}.cal_offset_V": 0.0, f"{METER}.cal_polarity": 1, f"{METER}.full_scale_current": 3.927e-7,
+         f"{DOSE}.stat_active": 0.0, f"{DOSE}.state": "idle", f"{DOSE}.rb_dark_current": 1.2e-9}
+    d.update(extra)
+    return d
+
+
+def test_offline_everything_waits_for_the_service(panel):
+    w, cmds = panel
+    w.update_telemetry({})
+    assert w.chip_status.text().startswith("OFFLINE") and w.lbl_current.text() == "---"
+    assert not w.btn_start.isEnabled() and not w.btn_calibrate.isEnabled() and not w.btn_dark.isEnabled()
+    assert "no data from the stage meter service" in w.btn_start.toolTip()
+
+
+def test_reading_over_range_and_no_camera(panel):
+    w, _ = panel
+    w.update_telemetry(reading())
+    assert w.chip_status.text() == "READING" and w.lbl_current.text() == "61.3 nA"
+    assert "31.2 mV across 509.0 kΩ" in w.lbl_sub.text() and "15 fps" in w.lbl_rate.text()
+    assert w.btn_start.isEnabled() and not w.btn_stop.isEnabled() and w.lbl_dark.text().startswith("Dark: 1.20 nA")
+    w.update_telemetry(reading(**{f"{METER}.stat_valid": 0.0, f"{METER}.stat_overrange": 1.0,
+                                  f"{METER}.rb_current": None, f"{METER}.status": "over range: more than 393 nA"}))
+    assert w.chip_status.text() == "OVER RANGE" and w.lbl_current.text() == "> 392.7 nA"
+    w.update_telemetry(reading(**{f"{METER}.stat_valid": 0.0, f"{METER}.stat_no_camera": 1.0,
+                                  f"{METER}.rb_current": None, f"{METER}.status": "no frames from camera 0"}))
+    assert w.chip_status.text() == "NO CAMERA" and "no frames from camera 0" in w.lbl_sub.text()
+    assert w.lbl_current.property("ink") == "faint"           # the held reading, greyed
+
+
+def test_start_sends_the_dose_and_refuses_without_a_spot(panel, monkeypatch):
+    w, cmds = panel
+    warnings = []
+    monkeypatch.setattr(QMessageBox, "warning", staticmethod(lambda *a: warnings.append(a[2])))
+    w.update_telemetry(reading())
+    w.btn_start.click()
+    assert warnings and "name" in warnings[0] and not cmds.sent
+    w.ed_spot.setText("A3")
+    w.ed_species.setText("28Si-")
+    w.sp_atoms.setValue(2)
+    w.sp_aperture.setValue(1.4)
+    w.sp_mag.setValue(0.792)
+    w.ed_target.setText("1e15")
+    w.btn_start.click()
+    sub, tag, spec = cmds.sent[-1]
+    assert (sub, tag) == ("stage_meter", f"{DOSE}.cmd_start")
+    assert spec["spot"] == "A3" and spec["atoms_per_ion"] == 2 and spec["target_cm2"] == 1e15
+    assert spec["magnification"] == pytest.approx(0.792) and spec["area_cm2"] is None
+    assert w.settings.value("stage_meter/ed_spot") == "A3"     # (the form is kept for next time)
+
+
+def test_starting_blind_asks_first(panel, monkeypatch):
+    w, cmds = panel
+    asked = []
+    monkeypatch.setattr(QMessageBox, "question",
+                        staticmethod(lambda *a: asked.append(a[2]) or QMessageBox.StandardButton.No))
+    w.update_telemetry(reading(**{f"{METER}.stat_valid": 0.0, f"{METER}.rb_current": None}))
+    w.ed_spot.setText("A4")
+    w.btn_start.click()
+    assert asked and "isn't being read" in asked[0] and not cmds.sent
+
+
+def test_a_running_dose(panel, monkeypatch):
+    w, cmds = panel
+    dose = reading(**{f"{DOSE}.stat_active": 1.0, f"{DOSE}.state": "running", f"{DOSE}.stat_counting": 1.0,
+                      f"{DOSE}.spot": "A3", f"{DOSE}.rb_fluence": 4.2e14, f"{DOSE}.rb_target": 1e15,
+                      f"{DOSE}.rb_progress": 0.42, f"{DOSE}.rb_eta": 125.0, f"{DOSE}.rb_rate": 60.1e-9,
+                      f"{DOSE}.rb_charge": 0.6412e-6, f"{DOSE}.rb_elapsed": 90.0, f"{DOSE}.rb_beam_time": 85.0,
+                      f"{DOSE}.rb_paused_time": 0.0, f"{DOSE}.rb_gap_time": 3.0, f"{DOSE}.rb_missed_charge": 0.18e-6,
+                      f"{DOSE}.stat_target_reached": 0.0})
+    w.update_telemetry(dose)
+    assert w.lbl_state.text() == "Recording: A3" and w.lbl_fluence.text() == "4.2e+14 cm⁻²"
+    assert w.bar_progress.value() == 420 and "42.0 % of 1e+15" in w.bar_progress.format()
+    assert "2:05" in w.lbl_eta.text() and "60.1 nA" in w.lbl_eta.text() and w.lbl_charge.text() == "0.6412 µC"
+    assert "unreadable for 3 s" in w.lbl_warn.text()
+    assert not w.btn_start.isEnabled() and w.btn_stop.isEnabled() and not w.ed_spot.isEnabled()
+    monkeypatch.setattr(QMessageBox, "question", staticmethod(lambda *a: QMessageBox.StandardButton.Yes))
+    w.btn_pause.click()
+    w.btn_stop.click()
+    assert cmds.sent[-2:] == [("stage_meter", f"{DOSE}.cmd_pause", True), ("stage_meter", f"{DOSE}.cmd_stop",
+                                                                           "complete")]
+    w.update_telemetry(dict(dose, **{f"{DOSE}.stat_target_reached": 1.0, f"{DOSE}.rb_progress": 1.01}))
+    assert w.chip_target.isVisible() and "TARGET REACHED" in w.chip_target.text()
+    w.update_telemetry(dict(dose, **{f"{DOSE}.state": "paused", f"{DOSE}.stat_counting": 0.0}))
+    assert w.btn_pause.text() == "Resume"
+    w.btn_pause.click()
+    assert cmds.sent[-1] == ("stage_meter", f"{DOSE}.cmd_resume", True)
+    w.update_telemetry(dict(dose, **{f"{DOSE}.stat_counting": 0.0, f"{DOSE}.stat_not_counting": 1.0,
+                                     f"{DOSE}.not_counting_reason": "Dose of spot 'A3' not being counted for 5 s"}))
+    assert "not counting" in w.lbl_state.text() and w.lbl_warn.text().startswith("Dose of spot 'A3' not being")
+
+
+def test_the_calibration_fit_and_what_it_sends(panel, app):
+    from src.gui.control.widgets.stage_meter_widget import CalibrationDialog
+    w, cmds = panel
+    dlg = CalibrationDialog(w, reading())
+    for nA, mV in ((0.0, 0.1), (100.0, 51.0), (200.0, 101.9)):
+        dlg.add_row(nA, mV)
+    resistance, offset = dlg.fit()
+    assert resistance == pytest.approx(509e3, rel=1e-3) and offset == pytest.approx(0.1e-3, abs=0.02e-3)
+    assert dlg.sp_r.value() == pytest.approx(509.0, abs=0.5) and "largest residual" in dlg.lbl_fit.text()
+    dlg.cb_polarity.setCurrentIndex(1)
+    assert dlg.fit() is None and "other polarity" in dlg.lbl_fit.text()
+    dlg.cb_polarity.setCurrentIndex(0)
+    dlg.fit()
+    dlg.ed_note.setText("bench, 6221")
+    dlg.save()
+    sub, tag, cal = cmds.sent[-1]
+    assert tag == f"{METER}.cmd_calibration" and cal["polarity"] == 1 and cal["note"] == "bench, 6221"
+    assert cal["r_shunt_ohm"] == pytest.approx(509e3, rel=1e-3) and len(cal["points"]) == 3
+
+
+def test_capture_takes_the_time_weighted_mean_of_the_display(panel):
+    w, _ = panel
+    now = 1000.0
+    assert w.mean_display_mv(5.0, now=now) is None
+    w.readings.append((now - 60.0, 50.9))                # a steady display: read once, a minute ago
+    assert w.mean_display_mv(5.0, now=now) == pytest.approx(50.9)
+    w.readings.extend([(now - 9.0, 10.0), (now - 4.0, 20.0), (now - 1.0, 30.0)])
+    assert w.mean_display_mv(5.0, now=now) == pytest.approx((10.0 * 1 + 20.0 * 3 + 30.0 * 1) / 5)
+
+
+def test_the_trend_and_readings_are_kept_while_hidden(panel, app):
+    w, _ = panel
+    w.hide()
+    app.processEvents()
+    for k in range(5):
+        w.update_telemetry(reading(**{f"{METER}.seq": 100 + k, f"{METER}.rb_display": 31.0 + k}))
+    assert len(w.trend) == 5 and [v for _, v in list(w.readings)[-5:]] == [31.0, 32.0, 33.0, 34.0, 35.0]
+    assert w.lbl_current.text() == "---"                 # (not redrawn while hidden)
+
+
+def test_the_picture_arrives_on_its_own_port(panel, app, endpoint):
+    import numpy as np
+    from PyQt6.QtCore import QBuffer, QByteArray, QIODevice
+    from PyQt6.QtGui import QImage
+
+    from src.gui.control.widgets.stage_meter_widget import PictureLink
+    w, _ = panel
+    pub = zmq.Context.instance().socket(zmq.PUB)
+    pub.setsockopt(zmq.LINGER, 0)
+    bind_retrying(pub, endpoint)
+    w.pictures = PictureLink(endpoint)
+    try:
+        img = QImage(120, 60, QImage.Format.Format_RGB888)
+        img.fill(0x802020)
+        data = QByteArray()
+        buf = QBuffer(data)
+        buf.open(QIODevice.OpenModeFlag.WriteOnly)
+        img.save(buf, "JPG")
+        deadline = time.time() + 5
+        while time.time() < deadline and (w.lbl_picture.pixmap() is None or w.lbl_picture.pixmap().isNull()):
+            pub.send_multipart([b"STAGE_METER_IMAGE", orjson.dumps({"kind": "display", "ts": time.time()}),
+                                bytes(data)])
+            time.sleep(0.05)
+            w.update_telemetry(reading())
+            app.processEvents()
+        assert w.lbl_picture.pixmap() is not None and not w.lbl_picture.pixmap().isNull()
+        assert np.isfinite(w.lbl_picture.pixmap().width())
+    finally:
+        w.close_link()
+        pub.close(0)

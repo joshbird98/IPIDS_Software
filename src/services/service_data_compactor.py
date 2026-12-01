@@ -295,6 +295,12 @@ class DataCompactor:
             exports_archiver = OneDriveArchiver(local_dir=EXPORTS_DIR, onedrive_dir=exports_onedrive_path)
             exports_archiver.sync_files(file_pattern="*", recursive=True)
 
+            # 3. The dose records (service_stage_meter: the fluence log and each dose's readings)
+            fluence_dir = os.path.join(paths.DATA_DIR, "fluence")
+            if os.path.isdir(fluence_dir):
+                OneDriveArchiver(local_dir=fluence_dir, onedrive_dir=os.path.join(ONEDRIVE_PATH, "fluence")) \
+                    .sync_files(file_pattern="*", recursive=True)
+
         except Exception as e:   # as above: logged, tried again tomorrow
             log.exception(f"Backup sequence failed: {e}")
 

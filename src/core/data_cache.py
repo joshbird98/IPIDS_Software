@@ -11,7 +11,7 @@ from src.core.live_buffer import LiveStore
 from src.core.network_map import (
     ZMQ_PORT_PLC_PUB, ZMQ_PORT_VACUUM_PUB, ZMQ_PORT_SRC_TURBO_PUB,
     ZMQ_PORT_SPELLMAN_PUB, ZMQ_PORT_MAGNET_PUB, ZMQ_PORT_SMU_PUB, ZMQ_PORT_ADAM_PUB,
-    ZMQ_PORT_STEERER_MAGNET_PUB
+    ZMQ_PORT_STEERER_MAGNET_PUB, ZMQ_PORT_STAGE_METER_PUB
 )
 from src.core.perf_utils import PerfTracker
 
@@ -81,6 +81,7 @@ class DualPipelineCache(QObject):
         self.zmq_listener = ZMQLiveEngine(
             ZMQ_PORT_PLC_PUB, ZMQ_PORT_VACUUM_PUB, ZMQ_PORT_SRC_TURBO_PUB,
             ZMQ_PORT_SPELLMAN_PUB, ZMQ_PORT_MAGNET_PUB, ZMQ_PORT_SMU_PUB, ZMQ_PORT_ADAM_PUB, ZMQ_PORT_STEERER_MAGNET_PUB,
+            ZMQ_PORT_STAGE_METER_PUB,
             sink=self.live.ingest,
         )
 

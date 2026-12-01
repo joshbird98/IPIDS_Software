@@ -30,7 +30,8 @@ from src.core.log_setup import Throttle, setup_logging
 from src.core.network_map import (
     COMMAND_ENDPOINTS, ZMQ_PORT_ADAM_PUB, ZMQ_PORT_HEARTBEAT, ZMQ_PORT_MAGNET_PUB, ZMQ_PORT_PLC_PUB,
     ZMQ_PORT_SEQUENCER_CMD, ZMQ_PORT_SEQUENCER_PUB, ZMQ_PORT_SMU_PUB, ZMQ_PORT_SPELLMAN_PUB,
-    ZMQ_PORT_SRC_TURBO_PUB, ZMQ_PORT_STEERER_MAGNET_PUB, ZMQ_PORT_VACUUM_PUB, TOPIC_SEQUENCER_DATA)
+    ZMQ_PORT_SRC_TURBO_PUB, ZMQ_PORT_STAGE_METER_PUB, ZMQ_PORT_STEERER_MAGNET_PUB, ZMQ_PORT_VACUUM_PUB,
+    TOPIC_SEQUENCER_DATA)
 from src.core.os_helper import harden_windows_process
 from src.core.recipe_catalog import Catalog
 from src.core.recipe_files import RECIPES_DIR
@@ -43,7 +44,8 @@ from src.sequencer.port import Dispatcher, SubsystemMap
 from src.sequencer.recipe_job import RecipeJob, resolve_recipe
 
 DEVICE_TELEMETRY = (ZMQ_PORT_PLC_PUB, ZMQ_PORT_VACUUM_PUB, ZMQ_PORT_SRC_TURBO_PUB, ZMQ_PORT_SPELLMAN_PUB,
-                    ZMQ_PORT_MAGNET_PUB, ZMQ_PORT_STEERER_MAGNET_PUB, ZMQ_PORT_SMU_PUB, ZMQ_PORT_ADAM_PUB)
+                    ZMQ_PORT_MAGNET_PUB, ZMQ_PORT_STEERER_MAGNET_PUB, ZMQ_PORT_SMU_PUB, ZMQ_PORT_ADAM_PUB,
+                    ZMQ_PORT_STAGE_METER_PUB)
 TICK_S = 0.02
 PUBLISH_ACTIVE_S = 0.1
 PUBLISH_IDLE_S = 0.5

@@ -16,7 +16,7 @@ from src.core.network_map import (
     ZMQ_PORT_SRC_TURBO_PUB, ZMQ_PORT_MANAGER_PUB,
     ZMQ_PORT_SPELLMAN_PUB, ZMQ_PORT_MAGNET_PUB, ZMQ_PORT_SMU_PUB,
     ZMQ_PORT_ADAM_PUB, ZMQ_PORT_STEERER_MAGNET_PUB, ZMQ_PORT_MONITOR_PUB, ZMQ_PORT_SEQUENCER_PUB,
-    ZMQ_PORT_ALARMS_PUB
+    ZMQ_PORT_ALARMS_PUB, ZMQ_PORT_STAGE_METER_PUB
 )
 from src.core.commands import SUCCESS, describe
 from src.core.event_helper import EventHelper
@@ -41,6 +41,7 @@ from src.gui.control.widgets.services_widget import ServicesWidget
 from src.gui.control.dialogs.config_editor_dialog import ConfigEditorDialog
 from src.gui.control import wheel_guard
 from src.gui.control.widgets.faraday_smu_widget import FaradaySMUWidget
+from src.gui.control.widgets.stage_meter_widget import StageMeterWidget
 from src.gui.control.widgets.optimiser_widget import ParameterOptimizerWidget
 from src.gui.control.widgets.current_monitor_widget import AdamMonitorWidget
 from src.gui.control.widgets.mass_scan import PrecisionMassScannerWidget
@@ -106,7 +107,7 @@ class ControlMainWindow(QMainWindow):
             ZMQ_PORT_SRC_TURBO_PUB, ZMQ_PORT_MANAGER_PUB,
             ZMQ_PORT_SPELLMAN_PUB, ZMQ_PORT_MAGNET_PUB,
             ZMQ_PORT_SMU_PUB, ZMQ_PORT_ADAM_PUB, ZMQ_PORT_STEERER_MAGNET_PUB,
-            ZMQ_PORT_MONITOR_PUB, ZMQ_PORT_SEQUENCER_PUB, ZMQ_PORT_ALARMS_PUB
+            ZMQ_PORT_MONITOR_PUB, ZMQ_PORT_SEQUENCER_PUB, ZMQ_PORT_ALARMS_PUB, ZMQ_PORT_STAGE_METER_PUB
         ]
         self.telemetry_thread = ZMQTelemetryThread(telemetry_ports)
         self.telemetry_thread.data_received.connect(self._route_telemetry)
@@ -307,8 +308,8 @@ class ControlMainWindow(QMainWindow):
         self.addDockWidget(R, self.alarm_dock)
         self.splitDockWidget(self.src_dock, self.alarm_dock, Qt.Orientation.Vertical)
         previous = self.src_dock
-        for dock in (self.optics_dock, self.smu_dock, self.mass_scan_dock, self.optimiser_dock,
-                     self.current_mon_dock):
+        for dock in (self.optics_dock, self.smu_dock, self.stage_meter_dock, self.mass_scan_dock,
+                     self.optimiser_dock, self.current_mon_dock):
             self.tabifyDockWidget(previous, dock)
             previous = dock
         previous = self.alarm_dock
@@ -494,6 +495,9 @@ class ControlMainWindow(QMainWindow):
         self.subsystems["optics"] = self.optics_widget
         self.smu_widget = FaradaySMUWidget(self.cmd_thread)
         self.subsystems["faraday_smu"] = self.smu_widget
+        # The beam current on the sample, read off the stage meter by a webcam, and dose recording
+        self.stage_meter_widget = StageMeterWidget(self.cmd_thread, settings=self.settings)
+        self.subsystems["stage_meter"] = self.stage_meter_widget
         self.current_mon_widget = AdamMonitorWidget(self.cmd_thread)
         self.subsystems["current_mon"] = self.current_mon_widget
         self.mass_scan_widget = PrecisionMassScannerWidget(self.cmd_thread, self.event_helper)
@@ -536,6 +540,7 @@ class ControlMainWindow(QMainWindow):
         self.src_dock = self._panel("TESS Ion Source Control", "SourceDock", self.src_widget, self.source_diagram)
         self.optics_dock = self._panel("Beamline Optics", "OpticsDock", self.optics_widget, self.beam_diagram)
         self.smu_dock = self._panel("Faraday Cup && SMU", "FaradaySmuDock", self.smu_widget)
+        self.stage_meter_dock = self._panel("Stage Meter", "StageMeterDock", self.stage_meter_widget)
         self.current_mon_dock = self._panel("Current Monitoring", "CurrentMonDock", self.current_mon_widget)
         self.mass_scan_dock = self._panel("Mass Scan", "MassScanDock", self.mass_scan_widget)
         self.health_dock = self._panel("System Health", "HealthDock", self.health_widget)
@@ -545,12 +550,14 @@ class ControlMainWindow(QMainWindow):
         self.alarm_dock = self._panel("Alarms", "AlarmDock", self.alarm_widget)
         self.cmd_log_dock = self._panel("Command Log", "CommandLogDock", self.cmd_log_widget)
 
-        # Refreshed even while hidden: the alarm horn, the automation bar, and the panels that
-        # follow a running sequence (operator prompts, scan points fetched as they come)
+        # Refreshed even while hidden: the alarm horn, the automation bar, the panels that follow a
+        # running sequence (operator prompts, scan points fetched as they come), and the stage meter's
+        # trend (it redraws itself only while it can be seen)
         self._always_refresh = {self.automation_bar, self.alarm_widget, self.recipe_widget,
-                                self.mass_scan_widget, self.optimiser_widget}
+                                self.mass_scan_widget, self.optimiser_widget, self.stage_meter_widget}
         self._refreshed = [self.vac_widget, self.src_widget, self.optics_widget, self.health_widget,
-                           self.interlocks_widget, self.service_widget, self.log_widget, self.smu_widget, self.current_mon_widget,
+                           self.interlocks_widget, self.service_widget, self.log_widget, self.smu_widget,
+                           self.stage_meter_widget, self.current_mon_widget,
                            self.optimiser_widget, self.mass_scan_widget, self.recipe_widget,
                            self.automation_bar, self.alarm_widget] + self.diagrams     # (after their panels)
         self._dock_of = {w: d for d, w in self._panel_widgets.items()}
@@ -613,7 +620,7 @@ class ControlMainWindow(QMainWindow):
         name, view = (name[:-len("_diagram")], DIAGRAM) if name.endswith("_diagram") else (name, LIST)
         dock = {"vacuum": self.vac_dock, "source": self.src_dock, "optics": self.optics_dock,
                 "faraday": self.smu_dock, "currents": self.current_mon_dock, "health": self.health_dock,
-                "interlocks": self.interlocks_dock}.get(name)
+                "interlocks": self.interlocks_dock, "stage_meter": self.stage_meter_dock}.get(name)
         if dock is not None:
             if dock in self._views:
                 self._views[dock].show_view(view)
@@ -675,4 +682,5 @@ class ControlMainWindow(QMainWindow):
         self.settings.setValue("windowState", self.saveState(self.LAYOUT_VERSION))
         self.telemetry_thread.stop()
         self.cmd_thread.stop()
+        self.stage_meter_widget.close_link()
         super().closeEvent(event)

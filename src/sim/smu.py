@@ -41,6 +41,8 @@ class _BeamModel:
         self.mag_a = 0.0
         self.energy_kev = 0.0
         self.extracted_ua = 0.0
+        self.fc_inserted = None         # the Faraday cup's flags, from the PLC (None until known)
+        self.fc_retracted = None
         self._stop = threading.Event()
         self._t = threading.Thread(target=self._run, args=(ZMQ_PORT_MAGNET_PUB, ZMQ_PORT_PLC_PUB),
                                    name="sim-beam", daemon=True)
@@ -67,6 +69,9 @@ class _BeamModel:
                     continue
                 if "ion_beam.beamline.magnet.rb_current" in d:
                     self.mag_a = d["ion_beam.beamline.magnet.rb_current"] or 0.0
+                if "ion_beam.beamline.diagnostics.stat_fc_retracted" in d:
+                    self.fc_inserted = d.get("ion_beam.beamline.diagnostics.stat_fc_inserted")
+                    self.fc_retracted = d.get("ion_beam.beamline.diagnostics.stat_fc_retracted")
                 if "ion_beam.source.extraction.rb_voltage" in d:
                     ext = d.get("ion_beam.source.extraction.rb_voltage") or 0.0
                     tgt = d.get("ion_beam.source.target.rb_voltage") or 0.0
@@ -76,6 +81,10 @@ class _BeamModel:
         finally:
             sub.close(0)
             ctx.term()
+
+    def cup_out(self) -> bool:
+        """The Faraday cup out of the beam path, so the beam goes on to the sample (src/sim/stage_meter.py)."""
+        return bool(self.fc_retracted) and not self.fc_inserted
 
     def beam_current(self):
         e_ev = self.energy_kev * 1000.0

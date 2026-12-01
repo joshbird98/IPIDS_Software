@@ -23,6 +23,7 @@ PANEL_PAGES = {
     "SourceDock": "panels/ion-source.md",
     "OpticsDock": "panels/beamline-optics.md",
     "FaradaySmuDock": "panels/faraday-cup-smu.md",
+    "StageMeterDock": "panels/stage-meter.md",
     "CurrentMonDock": "panels/current-monitoring.md",
     "MassScanDock": "panels/mass-scan.md",
     "OptimiserDock": "panels/optimiser.md",

@@ -79,7 +79,7 @@ A version that changes the PC-PLC data layout or the Python packages, or any tim
 
 1. Stop the services (the launcher's **Stop services...**), and close the HMI, the data viewer and the launcher.
 2. For a PLC data layout change: download the matching PLC program to the PLC (TIA Portal).
-3. For new packages: `pip install -r requirements.txt`, with the project's Python.
+3. For new packages: `pip install -r requirements.txt`, with the project's Python. (OpenCV, which the stage meter service needs, isn't in `requirements.txt`, so that adding it didn't hold up an update: it is installed once by hand, see [OpenCV on the lab PC](../panels/stage-meter.md#opencv-on-the-lab-pc).)
 4. In the SINDIE folder:
 
     ```

@@ -84,6 +84,12 @@ DEFAULT_CONFIG = {
                                    "event log (VG1/VG2 relays: gate valve held shut)"},
         {"kind": "flag", "match": "*.stat_arc_exceeded", "id": "hv.{path}.arc", "priority": 2,
          "message": "{device}: arc (output collapsed) - latched until fault reset"},
+        # Dose recording on the stage meter (service_stage_meter)
+        {"kind": "flag", "tag": "ion_beam.endstation.dose.stat_target_reached", "id": "dose.target_reached",
+         "priority": 2, "message": "Dose target reached: blank the beam, then Stop & log in the Stage Meter panel"},
+        {"kind": "flag", "tag": "ion_beam.endstation.dose.stat_not_counting", "id": "dose.not_counting",
+         "priority": 2, "message_key": "ion_beam.endstation.dose.not_counting_reason",
+         "message": "A dose is running but the stage meter can't be read: its charge isn't being counted"},
         {"kind": "sequencer", "priority": 3},
     ],
     "overrides": {

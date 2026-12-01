@@ -131,6 +131,21 @@ Every command gets one answer. REJECTED means the service refused it before touc
 | `SMU connection lost while sending` (FAILED) | The link dropped while the bias was being set. | Wait for the SMU to reconnect, then set the bias again. |
 | `bias enabled`, `bias disabled (0 V)`, `NPLC <n>` (OK) | Carried out. | |
 
+### Stage meter service
+
+| Reason | What it means | What to do |
+|---|---|---|
+| `give the spot a name` | **Start** with the **Spot** box empty. | Type the spot's name. |
+| `a dose is being recorded already (spot '<spot>'): stop it first` | One dose at a time. | **Stop & log** or **Abort** the one running. |
+| `no dose is running`, `no dose is paused`, `no dose is being recorded`, `the dose is already pausing or stopping` | The dose isn't in a state where the button means anything (another HMI, or a double click). | Nothing. |
+| `the area (<a> cm2) must be more than 0`, `the target fluence must be more than 0 (or none)` | A bad value in the dose's description. | Correct it. |
+| `the dark measurement must be 2 to 300 s`, `<n> nA is not a believable dark current (at most 1000 nA)` | Out of range. | |
+| `a dose is being recorded: change the calibration before or after it` | The calibration would change the current scale part way through a dose. | Calibrate with no dose running. |
+| `the slope (<r> Ohm) must be between 1 kOhm and 10 GOhm`, `the offset (<v> mV) must be within +/-50 mV`, `the polarity must be +1 or -1` | A calibration that can't be right. | Check the points and the fit. |
+| `OpenCV is not installed on this PC (pip install opencv-python-headless)` | The camera's commands (snapshot, full view, find display) need OpenCV. | Install it (see [Stage Meter](panels/stage-meter.md#opencv-on-the-lab-pc)), then restart `service_stage_meter`. |
+| `dose of spot '<spot>' started - the meter isn't being read now: nothing is counted until it is` (OK) | Started, but the display isn't being read. | Look at the panel's status: it says why. |
+| `pausing in 0.8 s (counting while the meter catches up)`, `stopping in 0.8 s ..., then logged` (OK) | The meter shows the beam up to one update late, so counting goes on a moment. | Blank the beam first, then press the button. |
+
 ### Source turbo service
 
 | Reason | What it means | What to do |
@@ -298,6 +313,12 @@ Texts in the panels that mean something is wrong or not known.
 | **SAFETY: DE-ENERGIZED** | System Health | The relay is off, with no relay fault. | Normal with the relay off. |
 | **SAFETY: LIVE** | System Health | The relay is on: high voltage may be present. | |
 | `PRESS PANEL START (<n>s)` | System Health: **ENABLE SAFETY RELAY** | The PLC is waiting for the relay to close. | Press the panel's start button before the count ends. |
+| **OFFLINE: no data from the stage meter service** | Stage Meter | `service_stage_meter` isn't publishing. | Check it in **Service Manager**. |
+| **NO CAMERA**, `no frames from camera <n> (<why>)` | Stage Meter | The webcam isn't delivering frames: unplugged, or in use by another program. The service opens it again every 2 s. | Plug it in; close any other program using it (the Windows Camera app). |
+| **DISPLAY NOT READ**, `display not read for <n> s (<why>)` | Stage Meter | Frames arrive, but the display can't be read with confidence: glare, out of focus, out of view, or the meter off. | **Full view** to see what the camera sees. See [Stage Meter](panels/stage-meter.md#when-the-display-isnt-read). |
+| **OVER RANGE**, `> 392.7 nA` | Stage Meter | More than the meter's 200 mV full scale. Not counted. | Less beam, or a smaller resistor (then calibrate). |
+| **NOT READING: OpenCV missing on this PC** | Stage Meter | The service can't read frames without OpenCV. | See [OpenCV on the lab PC](panels/stage-meter.md#opencv-on-the-lab-pc). |
+| `Recording (meter not read: not counting): <spot>` | Stage Meter | A dose is running but nothing is being counted. | As **DISPLAY NOT READ**; the time is booked as a gap. |
 | **SHUTDOWN SEQ: GRACE PERIOD (75% EXTR)** | System Health | Step 1: the PC watchdog or the remote I/O is lost. The PLC holds extraction at 75 % of its readback for up to 60 s. | See [A shutdown sequence started by itself](troubleshooting.md#a-shutdown-sequence-started-by-itself). |
 | **SHUTDOWN SEQ: CESIUM COOLDOWN** | System Health | Step 2: extraction off, gate valve closed (so the relay opens), forced cooling. | Let the caesium cool. See the warning under [PLC faults](#plc-faults). |
 | **SHUTDOWN SEQ: FINAL KILL** | System Health | Step 3: the relay kill is on; target, filament and thermionic off. | Wait for the next step, or press **RESET FAULTS** when the cause is cleared. |
@@ -586,6 +607,8 @@ While it runs the status line shows `2D raster sweep`, then `restoring the pre-s
 | `Source turbo working harder than normal: the source will be shut down at <time> (in <n> min) unless its current falls back. Check the valve between it and its backing pump, and the backing pump. (<readings>)`; or `Source turbo too hot: its bearing at <n> degC, over 65. Check its cooling, ...`, `Source turbo reports a warning. ...` | high | The source turbo's load guard: its current above 1.2 A for 15 min without a break; or too hot (the bearing above 65 °C, the converter above 50 °C), or its own warning, for 1 min: no shutdown for those. | Check the valve to the backing pump, and the backing pump. See [The source turbo's load guard](how-it-works/turbo-guard.md). |
 | `Source turbo still overloaded: the source will be shut down at <time> (in <n> min) unless its current falls back. ...` | critical | Still overloaded 10 min after the warning, or the pump's own warning on top. | As above, now. |
 | `Source turbo protection tripped at <time>: the source is being shut down (the PLC's shutdown sequence: it can't be aborted) and the caesium oven's cooling air forced on. Why: <why> (<readings>). ...` | critical | Overloaded 20 min after the warning and not falling back, or failing. | Let the shutdown run. Clear the cause, then **RESET FAULTS**. |
+| `Dose target reached: blank the beam, then Stop & log in the Stage Meter panel` | high | The dose being recorded has reached its target fluence. | Blank the beam, then **Stop & log**. |
+| `Dose of spot '<spot>' not being counted for <n> s: <why>` (or `A dose is running but the stage meter can't be read: its charge isn't being counted`) | high, after 3 s | A running dose whose meter isn't being read (no camera, display not read, over range): the time is booked as a gap, not counted. | Fix what it says, or pause the dose and blank the beam. |
 | `<purpose> failed: <message>` | medium | The last recipe, mass scan or optimiser run failed. It clears when the next run starts. | See [Recipe messages](#recipe-messages), [Mass scan messages](#mass-scan-messages) or [Optimiser messages](#optimiser-messages). |
 | `The alarm service is not running - alarms are NOT being monitored. Restart it from the Service Manager panel.` | critical; the HMI's own | No data from `service_alarms`. | Start `service_alarms` in **Service Manager**. |
 
@@ -798,6 +821,11 @@ The services also write events to the event log (`data/events.db`, and `SystemLo
 | `Magnet PSU alarm: <alarms> (auto-clearing)` | magnet services | The supply reported OT (over-temperature), PF (power fail), OVP or OCP; the service clears it at the supply. | See [Fault word 4 Magnet](#fault-word-4-magnet). |
 | `Degauss aborted - <reason>` | magnet services | The degauss sequence stopped part-way. | Check the reason; run it again. |
 | `SMU bias forced to 0 V: safety relay off or no PLC telemetry`, `SMU reconnected - previous bias of <v> V NOT restored (safety relay not confirmed on); bias reset to 0 V, output off` | `service_smu` | The bias was taken to 0 V and forgotten. | Set the bias again when the relay is on. |
+| `Stage meter: OpenCV is not installed on this PC (pip install opencv-python-headless). The stage current can't be read until it is installed (then restart service_stage_meter).` (ERROR) | `service_stage_meter` | As it says. | See [OpenCV on the lab PC](panels/stage-meter.md#opencv-on-the-lab-pc). |
+| `Stage meter: <camera> isn't delivering frames (<why>)` (WARNING), `Stage meter: frames from <camera> again` | `service_stage_meter` | The webcam stopped, and came back. Said at most once a quarter of an hour. | Check the camera's cable. |
+| `Dose of spot '<spot>' carried on from before the service restarted: paused, the time it was down booked as a gap - press Resume in the Stage Meter panel to go on` (WARNING) | `service_stage_meter` | The service restarted during a dose. | **Resume**, or **Stop & log**. |
+| `Dose <complete or aborted>: spot '<spot>', <q> uC, <fluence> /cm2 over <t> s (<g> s not read) - logged in data/fluence/fluence_log.csv` | `service_stage_meter` | A dose finished and was logged. | |
+| `Dose ... - NOT added to fluence_log.csv (<error>: is it open in Excel?) - kept in <file>` (WARNING) | `service_stage_meter` | The log file couldn't be written (Excel locks a file it has open). The record is kept in `data/fluence/unsaved/`. | Close the file in Excel, and copy the record across. |
 | `Node <node> relay <relay> (<gauge>): set points differ from vac_gauges_config.json: <differences>` (or `set points could not be read back`), ending ` - gate-valve permissive withheld until they match` for the relays of VG1 and VG2 | `service_vac_gauge_controllers` | A gauge relay holds other values than the configuration, each given as `<kind> <value> (should be <value>)`. For VG1 and VG2 the gate valve is held shut. | Restart the vacuum service to write the configuration again, or correct the controller. |
 | `Gate-valve permissive withheld: it judges VG1 and VG2 by their relays, and <problems>` | `service_vac_gauge_controllers` | `config/vac_gauges_config.json` gives VG1 or VG2 no usable relay. | Ask an engineer to correct the file. |
 | `Gauge controller node <node> doesn't answer: its names and relays aren't checked until the service reconnects (...)` | `service_vac_gauge_controllers` | One GRAPHIX controller was silent at start-up. | Check that controller. |

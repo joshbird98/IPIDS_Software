@@ -80,6 +80,7 @@ Every program runs on the control PC. Each instrument, or bus of instruments, ha
  Magnet PSU     <--  Modbus over TCP -->  service_magnet_psu         MAGNET_DATA
  X-steerer PSU  <--  Modbus over TCP -->  service_steerer_magnet_psu STEEER_MAGNET_DATA
  SMU            <--  SCPI over TCP   -->  service_smu                SMU_DATA
+ Stage meter    <--  webcam (USB)    -->  service_stage_meter        STAGE_METER_DATA
                                                                          |
           +--------------------------------------------------------------+
           |  ZeroMQ publish/subscribe on 127.0.0.1

@@ -48,6 +48,7 @@ The service manager the slow tests start only clears up leftover processes of it
 |---|---|
 | Messaging and leases | `test_commands.py`, `test_leases.py`, `test_device_service.py`, `test_relay_watch.py`, `test_telemetry_cache.py` |
 | Device services, against simulated devices | `test_service_plc.py`, `test_service_vacuum.py`, `test_service_turbo.py`, `test_service_spellman.py`, `test_service_magnet.py`, `test_service_steerer.py`, `test_service_smu.py`, `test_magnet_driver.py` |
+| The stage meter: the display reader on the bench's own webcam frames (`tests/data/stage_meter/`) and drawn ones, dose recording, the service, the panel | `test_stage_meter_ocr.py`, `test_dose_recorder.py`, `test_service_stage_meter.py`, `test_stage_meter_panel.py` |
 | Service manager and the launcher | `test_restart_policy.py`, `test_manager_purge.py`, `test_launcher.py` |
 | Alarms | `test_alarms.py`, `test_service_alarms.py`, `test_alarm_panel.py` |
 | Sequencer: recipes, mass scans, optimiser | `test_sequencer_recipe.py`, `test_sequencer_mass_scan.py`, `test_sequencer_optimiser.py`, `test_sequencer_port.py`, `test_service_sequencer.py`, `test_sequencer_panels.py`, `test_recipe_builder.py`, `test_recipe_check.py`, `test_recipe_routines.py`, `test_recipe_files.py` |

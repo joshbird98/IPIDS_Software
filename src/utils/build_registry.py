@@ -488,6 +488,48 @@ def get_smu_tags(config_dir):
 
     return tags
 
+def get_stage_meter_tags():
+    """The stage current meter read by a webcam, and dose recording (service_stage_meter): what is logged.
+    Its commands aren't here: the Stage Meter panel sends them itself, and recipes don't record doses."""
+    tags = {}
+    source = "service_stage_meter"
+    meter, dose = "ion_beam.endstation.stage_meter", "ion_beam.endstation.dose"
+    readings = (
+        (f"{meter}.rb_current", "REAL", "A", "Beam current on the sample, read off the stage meter by the webcam",
+         "Stage Current", "Current"),
+        (f"{meter}.rb_display", "REAL", "mV", "What the stage meter's display shows", "Stage Meter Display",
+         "Display"),
+        (f"{meter}.stat_valid", "BOOL", "", "Stage meter read: fresh, in range", "Stage Meter Read", "Read"),
+        (f"{meter}.stat_overrange", "BOOL", "", "Stage meter over range (above its 200 mV full scale)",
+         "Stage Meter Over Range", "Over Range"),
+        (f"{meter}.stat_no_camera", "BOOL", "", "Stage meter webcam giving no frames", "Stage Meter No Camera",
+         "No Camera"),
+        (f"{meter}.rb_read_rate", "REAL", "", "Share of the webcam's frames read in the last 5 s (0-1)",
+         "Stage Meter Read Rate", "Read Rate"),
+        (f"{dose}.stat_active", "BOOL", "", "A dose is being recorded (running or paused)", "Dose Active", "Active"),
+        (f"{dose}.stat_counting", "BOOL", "", "The dose's charge is being counted now", "Dose Counting",
+         "Counting"),
+        (f"{dose}.stat_not_counting", "BOOL", "", "A running dose isn't being counted (meter not read)",
+         "Dose Not Counting", "Not Counting"),
+        (f"{dose}.stat_target_reached", "BOOL", "", "The dose has reached its target fluence",
+         "Dose Target Reached", "Target"),
+        (f"{dose}.rb_charge", "REAL", "C", "Charge counted for the dose, dark current subtracted", "Dose Charge",
+         "Charge"),
+        (f"{dose}.rb_fluence", "REAL", "cm-2", "Fluence of the dose so far (atoms per cm2)", "Dose Fluence",
+         "Fluence"),
+        (f"{dose}.rb_progress", "REAL", "", "Fluence over the target fluence (0-1)", "Dose Progress", "Progress"),
+        (f"{dose}.rb_rate", "REAL", "A", "Beam current over the last 30 s of counting, dark subtracted",
+         "Dose Beam Current", "Rate"),
+        (f"{dose}.rb_dark_current", "REAL", "A", "Dark current subtracted from the dose (beam off, bias on)",
+         "Dose Dark Current", "Dark"),
+    )
+    for tag, datatype, unit, description, label, short in readings:
+        tags[tag] = {"source": source, "datatype": datatype, "writable": False, "unit": unit,
+                     "default_scale": "linear", "multiplier": 1.0, "description": description,
+                     "default_label": label, "short_name": short}
+    return tags
+
+
 # --- SCL Parser specific to Siemens S7 Memory Alignment (Nested STRUCTs) ---
 def get_plc_tags_from_scl(scl_path, config_dir, db_number=10, machine_root="ion_beam"):
     plc_config_path = os.path.join(config_dir, "plc_config.json")
@@ -780,6 +822,7 @@ def build_system_registry(registry_path=None):
     smu_tags = get_smu_tags(config_dir)
     adam_tags = get_adam_monitor_tags()
     steerer_magnet_tags = get_steerer_magnet_tags(config_dir)
+    stage_meter_tags = get_stage_meter_tags()
 
     scl_path = os.path.join(project_root, "plc", "generated", "PLC_PC_Interface.scl")
     plc_tags = get_plc_tags_from_scl(scl_path, config_dir, db_number=10)
@@ -792,6 +835,7 @@ def build_system_registry(registry_path=None):
     new_registry.update(smu_tags)
     new_registry.update(adam_tags)
     new_registry.update(steerer_magnet_tags)
+    new_registry.update(stage_meter_tags)
 
     new_registry = apply_existing_overrides(new_registry, existing_registry)
 

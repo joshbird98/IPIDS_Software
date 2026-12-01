@@ -57,6 +57,8 @@ The fault menu lists the faults with their numbers. Type a number to switch that
 | `vacuum_lossy_bus` | the gauge bus loses reads as the lab's did in October 2026: one in five at random, each after the driver's 0.3 s timeout, and for 4 s at the end of every minute (from when the fault is set) none at all. VG1 is read again at once when a read fails; it shows **STALE** towards the end of each silence, and the gate valve's permissive holds (it goes after 6 s without a good reading) |
 | `safety_loop_open` | a door, an ESO or the key switch is open in the safety relay's hardwired loop: the relay won't close (refused after 5 s), and a closed relay opens (tripped) |
 | `air_low` | the compressed air pressure switch opens: the gate valve closes and the relay drops |
+| `stage_meter_no_camera` | the stage meter's webcam gives no frames, as if unplugged: **NO CAMERA** in the Stage Meter panel |
+| `stage_meter_dark` | the stage meter's display can't be read (dark, as with a flat battery or something in front of it): **DISPLAY NOT READ** |
 
 The menu writes the faults to `data_sim/sim_faults.txt`, which every simulated device reads. A single process can also be given faults with the environment variable `SINDIE_SIM_FAULTS` (comma-separated).
 
@@ -84,6 +86,7 @@ The other simulated devices, in `src/sim/`:
 | Spellman supplies | A model per address with an output that lags its setpoint. The output is limited by the current limit, which is 0 after every power-up. Closing the bus (relay off) loses their settings, as on the real units. The einzel draws under 1 µA, noisily. |
 | Magnet supplies | An inductive load: the current follows its setpoint with a time constant of about 1 s; voltage is current times resistance. |
 | SMU | A small mass spectrum on the Faraday cup: peaks where the Mass Scan panel's default calibration expects oxygen, the silicon isotopes and others, growing with the extracted beam. Nothing arrives until the source is running. |
+| Stage meter | Webcam frames of the meter's display (`src/sim/stage_meter.py`), read by the real reader: the simulated beam, 90 % of it, while the Faraday cup is out of the beam path, plus 1.2 nA of leakage, across the meter's resistor. It updates 2.5 times a second like the meter, and now and then a frame catches it updating. |
 | Turbo pump | Spins up to 820 Hz in about 40 s while it is told to run, and coasts down otherwise; reports normal operation (status bit 0, **AT SPEED**) only at full speed; reports the vent strategy as already set, so nothing is written to its memory. |
 
 ## What it isn't

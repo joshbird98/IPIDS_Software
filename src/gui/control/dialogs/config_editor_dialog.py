@@ -56,6 +56,7 @@ CONFIG_TO_SERVICE = {
     "magnet_config.json": "service_magnet_psu",
     "steerer_magnet_config.json": "service_steerer_magnet_psu",
     "smu_config.json": "service_smu",
+    "stage_meter_config.json": "service_stage_meter",
     "readback_tolerance.json": "service_monitor",
     "mpd_config.json": "service_spellman_mpd",
     "vac_gauges_config.json": "service_vac_gauge_controllers",
@@ -67,7 +68,8 @@ CONFIG_TO_SERVICE = {
 HMI_TOO = {"fault_config.json"}          # the HMI reads these at start-up as well
 SERVICE_CHOICES = ["service_events", "service_logger", "service_data_compactor", "service_plc", "service_monitor",
                    "service_alarms", "service_vac_gauge_controllers", "service_source_turbo", "service_magnet_psu",
-                   "service_steerer_magnet_psu", "service_spellman_mpd", "service_smu", "service_sequencer"]
+                   "service_steerer_magnet_psu", "service_spellman_mpd", "service_smu", "service_stage_meter",
+                   "service_sequencer"]
 
 
 CAP_TONE = "fault"          # a field past a hard cap: red outline (theme), the reason in its tooltip

@@ -1,0 +1,52 @@
+{
+    "_comment": [
+        "The stage current meter read by a webcam, and dose recording (src/services/service_stage_meter.py; help: docs/panels/stage-meter.md).",
+        "I = polarity x (display x display_unit_V - offset_V) / r_shunt_ohm. Calibrate... in the Stage Meter panel saves r_shunt_ohm, offset_V, polarity and calibration as this PC's lab settings.",
+        "camera: index 0 is the first camera Windows lists; backend dshow, msmf or any; null leaves the camera's own setting (auto_exposure / exposure: see src/drivers/webcam.py).",
+        "reader.search_roi: [x0, y0, x1, y1] as fractions of the frame, if other red lights are in view; null searches the whole frame.",
+        "confirm_frames: a new reading counts once this many frames in a row agree. stale_s: no confirmation for this long and the reading isn't valid.",
+        "dose_tail_s: Pause and Stop count on this long, as the meter shows the beam up to one update late. not_counting_after_s: a running dose not counted this long raises an alarm."
+    ],
+    "camera": {
+        "index": 0,
+        "backend": "dshow",
+        "width": 1280,
+        "height": 720,
+        "fps": 30,
+        "fourcc": "MJPG",
+        "autofocus": 0,
+        "focus": null,
+        "auto_exposure": null,
+        "exposure": null
+    },
+    "reader": {
+        "search_roi": null,
+        "pose_hint": [7.0, 0.12],
+        "min_fit": 0.7,
+        "margin_rel": 0.65
+    },
+    "layout": {
+        "positions": 4,
+        "half_digit": true,
+        "decimal_places": 1,
+        "show_leading_zeros": true
+    },
+    "display_unit_V": 0.001,
+    "r_shunt_ohm": 509000.0,
+    "offset_V": 0.0,
+    "polarity": 1,
+    "calibration": {
+        "date": "",
+        "points": [],
+        "note": ""
+    },
+    "confirm_frames": 3,
+    "stale_s": 1.5,
+    "frames_per_s": 15.0,
+    "sim_frames_per_s": 12.0,
+    "picture_every_s": 0.5,
+    "picture_height": 200,
+    "log_readings": true,
+    "dose_tail_s": 0.8,
+    "not_counting_after_s": 3.0
+}

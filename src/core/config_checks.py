@@ -180,6 +180,38 @@ def _check_smu(c: _Checker, d):
     c.num(d, "compliance_current", gt=0)
 
 
+def _check_stage_meter(c: _Checker, d):
+    cam = d.get("camera")
+    if not isinstance(cam, dict):
+        c.bad("camera: must be an object")
+    else:
+        c.num(cam, "index", "camera", ge=0, le=20, integer=True)
+        c.num(cam, "width", "camera", gt=0, integer=True)
+        c.num(cam, "height", "camera", gt=0, integer=True)
+        c.num(cam, "fps", "camera", gt=0, le=240)
+        if cam.get("backend") not in ("dshow", "msmf", "any", None):
+            c.bad("camera.backend: must be dshow, msmf or any")
+    roi = (d.get("reader") or {}).get("search_roi")
+    if roi is not None and not (isinstance(roi, list) and len(roi) == 4 and all(_is_num(v) for v in roi)
+                                and 0 <= roi[0] < roi[2] <= 1 and 0 <= roi[1] < roi[3] <= 1):
+        c.bad("reader.search_roi: must be null or [x0, y0, x1, y1], fractions of the frame (0-1), x0 < x1, y0 < y1")
+    c.num(d, "display_unit_V", gt=0)
+    c.num(d, "r_shunt_ohm", ge=1e3, le=1e10)
+    off = c.num(d, "offset_V")
+    if off is not None and abs(off) > 0.05:
+        c.bad(f"offset_V: must be within +/-0.05 V (is {off:g})")
+    if d.get("polarity") not in (1, -1) or isinstance(d.get("polarity"), bool):
+        c.bad("polarity: must be 1 or -1")
+    c.num(d, "confirm_frames", ge=1, le=10, integer=True)
+    c.num(d, "stale_s", ge=0.5, le=30)
+    c.num(d, "frames_per_s", ge=1, le=30)
+    c.num(d, "sim_frames_per_s", ge=1, le=30, optional=True)
+    c.num(d, "picture_every_s", ge=0.1, le=10)
+    c.num(d, "picture_height", ge=60, le=600, integer=True)
+    c.num(d, "dose_tail_s", ge=0, le=5)
+    c.num(d, "not_counting_after_s", ge=0, le=600)
+
+
 def _check_plc(c: _Checker, d):
     for section, limits in d.items():
         if section.startswith("_"):
@@ -453,6 +485,7 @@ CHECKS = {
     "magnet_config.json": _check_magnet,
     "steerer_magnet_config.json": _check_magnet,
     "smu_config.json": _check_smu,
+    "stage_meter_config.json": _check_stage_meter,
     "plc_config.json": _check_plc,
     "mpd_config.json": _check_mpd,
     "vac_gauges_config.json": _check_vacuum,

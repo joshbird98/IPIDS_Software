@@ -1,0 +1,333 @@
+{
+ "source": "WIN_20261201_15_38_13_Pro.mp4 (Josh's webcam, 1 Dec 2026), cropped x 300-680, y 540-720; v2_*: WIN_20261201_15_59_37_Pro.mp4 (same camera, noisy leakage at 30 kV), same crop",
+ "stills": {
+  "val_13.5.jpg": "13.5",
+  "val_13.7.jpg": "13.7",
+  "val_13.8.jpg": "13.8",
+  "val_13.9.jpg": "13.9",
+  "val_14.0.jpg": "14.0",
+  "val_14.1.jpg": "14.1",
+  "val_14.2.jpg": "14.2",
+  "val_14.3.jpg": "14.3",
+  "val_14.4.jpg": "14.4",
+  "val_14.5.jpg": "14.5",
+  "val_14.6.jpg": "14.6",
+  "val_14.7.jpg": "14.7",
+  "val_14.8.jpg": "14.8",
+  "val_14.9.jpg": "14.9",
+  "val_15.0.jpg": "15.0",
+  "val_15.1.jpg": "15.1",
+  "val_15.2.jpg": "15.2",
+  "val_15.3.jpg": "15.3",
+  "val_15.4.jpg": "15.4",
+  "val_15.5.jpg": "15.5",
+  "val_15.6.jpg": "15.6",
+  "val_15.7.jpg": "15.7",
+  "val_15.8.jpg": "15.8",
+  "val_15.9.jpg": "15.9",
+  "val_16.0.jpg": "16.0",
+  "val_16.1.jpg": "16.1",
+  "val_16.2.jpg": "16.2",
+  "val_16.3.jpg": "16.3",
+  "val_16.4.jpg": "16.4",
+  "val_16.5.jpg": "16.5",
+  "val_16.6.jpg": "16.6",
+  "val_16.7.jpg": "16.7",
+  "val_17.2.jpg": "17.2",
+  "val_26.1.jpg": "26.1",
+  "v2_val_73.3.jpg": "73.3",
+  "v2_val_52.5.jpg": "52.5",
+  "v2_val_39.1.jpg": "39.1",
+  "v2_val_123.9.jpg": "123.9",
+  "v2_val_66.0.jpg": "66.0",
+  "v2_val_69.9.jpg": "69.9",
+  "v2_val_68.1.jpg": "68.1",
+  "v2_val_60.9.jpg": "60.9",
+  "v2_val_93.6.jpg": "93.6",
+  "v2_val_101.4.jpg": "101.4",
+  "v2_val_130.5.jpg": "130.5",
+  "v2_val_100.6.jpg": "100.6"
+ },
+ "sequences": {
+  "seqA": [
+   {
+    "file": "seqA_00.jpg",
+    "frame": 2214,
+    "text": "15.4",
+    "update": false
+   },
+   {
+    "file": "seqA_01.jpg",
+    "frame": 2215,
+    "text": "15.4",
+    "update": false
+   },
+   {
+    "file": "seqA_02.jpg",
+    "frame": 2216,
+    "text": "15.4",
+    "update": false
+   },
+   {
+    "file": "seqA_03.jpg",
+    "frame": 2217,
+    "text": "15.4",
+    "update": false
+   },
+   {
+    "file": "seqA_04.jpg",
+    "frame": 2218,
+    "text": "15.4",
+    "update": false
+   },
+   {
+    "file": "seqA_05.jpg",
+    "frame": 2219,
+    "text": "15.4",
+    "update": false
+   },
+   {
+    "file": "seqA_06.jpg",
+    "frame": 2220,
+    "text": "15.4",
+    "update": false
+   },
+   {
+    "file": "seqA_07.jpg",
+    "frame": 2221,
+    "text": "15.4",
+    "update": false
+   },
+   {
+    "file": "seqA_08.jpg",
+    "frame": 2222,
+    "text": "15.4",
+    "update": false
+   },
+   {
+    "file": "seqA_09.jpg",
+    "frame": 2223,
+    "text": "15.4",
+    "update": false
+   },
+   {
+    "file": "seqA_10.jpg",
+    "frame": 2224,
+    "text": null,
+    "update": true
+   },
+   {
+    "file": "seqA_11.jpg",
+    "frame": 2225,
+    "text": "15.3",
+    "update": false
+   },
+   {
+    "file": "seqA_12.jpg",
+    "frame": 2226,
+    "text": "15.3",
+    "update": false
+   },
+   {
+    "file": "seqA_13.jpg",
+    "frame": 2227,
+    "text": "15.3",
+    "update": false
+   },
+   {
+    "file": "seqA_14.jpg",
+    "frame": 2228,
+    "text": "15.3",
+    "update": false
+   },
+   {
+    "file": "seqA_15.jpg",
+    "frame": 2229,
+    "text": "15.3",
+    "update": false
+   },
+   {
+    "file": "seqA_16.jpg",
+    "frame": 2230,
+    "text": "15.3",
+    "update": false
+   },
+   {
+    "file": "seqA_17.jpg",
+    "frame": 2231,
+    "text": "15.3",
+    "update": false
+   },
+   {
+    "file": "seqA_18.jpg",
+    "frame": 2232,
+    "text": "15.3",
+    "update": false
+   },
+   {
+    "file": "seqA_19.jpg",
+    "frame": 2233,
+    "text": "15.3",
+    "update": false
+   },
+   {
+    "file": "seqA_20.jpg",
+    "frame": 2234,
+    "text": "15.3",
+    "update": false
+   },
+   {
+    "file": "seqA_21.jpg",
+    "frame": 2235,
+    "text": "15.3",
+    "update": false
+   },
+   {
+    "file": "seqA_22.jpg",
+    "frame": 2236,
+    "text": "15.3",
+    "update": false
+   }
+  ],
+  "seqB": [
+   {
+    "file": "seqB_00.jpg",
+    "frame": 3705,
+    "text": "14.5",
+    "update": false
+   },
+   {
+    "file": "seqB_01.jpg",
+    "frame": 3706,
+    "text": "14.5",
+    "update": false
+   },
+   {
+    "file": "seqB_02.jpg",
+    "frame": 3707,
+    "text": "14.5",
+    "update": false
+   },
+   {
+    "file": "seqB_03.jpg",
+    "frame": 3708,
+    "text": "14.5",
+    "update": false
+   },
+   {
+    "file": "seqB_04.jpg",
+    "frame": 3709,
+    "text": "14.5",
+    "update": false
+   },
+   {
+    "file": "seqB_05.jpg",
+    "frame": 3710,
+    "text": "14.5",
+    "update": false
+   },
+   {
+    "file": "seqB_06.jpg",
+    "frame": 3711,
+    "text": "14.5",
+    "update": false
+   },
+   {
+    "file": "seqB_07.jpg",
+    "frame": 3712,
+    "text": "14.5",
+    "update": false
+   },
+   {
+    "file": "seqB_08.jpg",
+    "frame": 3713,
+    "text": "14.5",
+    "update": false
+   },
+   {
+    "file": "seqB_09.jpg",
+    "frame": 3714,
+    "text": "14.5",
+    "update": false
+   },
+   {
+    "file": "seqB_10.jpg",
+    "frame": 3715,
+    "text": null,
+    "update": true
+   },
+   {
+    "file": "seqB_11.jpg",
+    "frame": 3716,
+    "text": "14.3",
+    "update": false
+   },
+   {
+    "file": "seqB_12.jpg",
+    "frame": 3717,
+    "text": "14.3",
+    "update": false
+   },
+   {
+    "file": "seqB_13.jpg",
+    "frame": 3718,
+    "text": "14.3",
+    "update": false
+   },
+   {
+    "file": "seqB_14.jpg",
+    "frame": 3719,
+    "text": "14.3",
+    "update": false
+   },
+   {
+    "file": "seqB_15.jpg",
+    "frame": 3720,
+    "text": "14.3",
+    "update": false
+   },
+   {
+    "file": "seqB_16.jpg",
+    "frame": 3721,
+    "text": "14.3",
+    "update": false
+   },
+   {
+    "file": "seqB_17.jpg",
+    "frame": 3722,
+    "text": "14.3",
+    "update": false
+   },
+   {
+    "file": "seqB_18.jpg",
+    "frame": 3723,
+    "text": "14.3",
+    "update": false
+   },
+   {
+    "file": "seqB_19.jpg",
+    "frame": 3724,
+    "text": "14.3",
+    "update": false
+   },
+   {
+    "file": "seqB_20.jpg",
+    "frame": 3725,
+    "text": "14.3",
+    "update": false
+   },
+   {
+    "file": "seqB_21.jpg",
+    "frame": 3726,
+    "text": "14.3",
+    "update": false
+   },
+   {
+    "file": "seqB_22.jpg",
+    "frame": 3727,
+    "text": "14.3",
+    "update": false
+   }
+  ]
+ }
+}

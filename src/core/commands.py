@@ -501,6 +501,7 @@ _REGISTRY_SOURCES = {
     "service_vacuum": "vacuum",
     "service_source_turbo": "src_turbo",
     "service_adam_monitor": "adam",
+    "service_stage_meter": "stage_meter",
 }
 _registry_cache = None
 _registry_lock = threading.Lock()
@@ -535,6 +536,8 @@ def route_for_tag(tag: str) -> str:
         return "magnet"
     if "faraday.smu" in t or ".smu." in t:
         return "smu"
+    if ".stage_meter." in t or ".endstation.dose." in t:
+        return "stage_meter"
     if "turbo_pump" in t and "source" in t:
         return "src_turbo"
     if ".vacuum." in t or "graphix" in t:

@@ -4,7 +4,7 @@ How SINDIE records the machine: the telemetry logger and its crash journal, the 
 
 ## The telemetry logger
 
-`service_logger` listens to the eight device topics (`PLC_DATA`, `VACUUM_DATA`, `SRC_TURBO_DATA`, `SPELLMAN_DATA`, `MAGNET_DATA`, `STEEER_MAGNET_DATA`, `SMU_DATA`, `ADAM_DATA`) and writes a row 20 times a second.
+`service_logger` listens to the nine device topics (`PLC_DATA`, `VACUUM_DATA`, `SRC_TURBO_DATA`, `SPELLMAN_DATA`, `MAGNET_DATA`, `STEEER_MAGNET_DATA`, `SMU_DATA`, `ADAM_DATA`, `STAGE_METER_DATA`) and writes a row 20 times a second.
 
 - **What is in a row.** One column for every tag in the tag registry, plus the time. Each row holds the latest value of every channel (zero-order hold), so a value published faster than 20 times a second is sampled, not kept in full. Values the registry doesn't know, such as the permits and the decoded fault bits, aren't logged; the PLC's fault words are.
 - **Values.** Stored as 32-bit floats; on/off values as 1.0 and 0.0. A value a service publishes as unknown (null) is written as NaN, a gap, never as the last known value.
@@ -55,7 +55,8 @@ After compacting, the compactor copies to a OneDrive folder (set as `ONEDRIVE_PA
 
 - the day files and rollups in `data/daily_logs/`, new or changed ones only;
 - a snapshot of `data/events.db`, taken with SQLite's own backup so it is consistent while the database is in use, and checked with SQLite's quick check before it replaces the last backup (a damaged one doesn't: see [Events come and go in the data viewer](../troubleshooting.md#events-come-and-go-in-the-data-viewer));
-- everything in `data/exports/`.
+- everything in `data/exports/`;
+- the dose records in `data/fluence/` (the [Stage Meter](../panels/stage-meter.md)'s fluence log and each dose's readings).
 
 The copy is one way: deleting a file locally doesn't delete it in OneDrive. When a file in OneDrive is replaced by a newer one, the older copy is moved to `_Archive_Versions` there, with the time in its name. The simulator's compactor skips the backup.
 
@@ -112,6 +113,8 @@ The command audit trail is written to each service's log file too, but not to it
 | `data/events.db` | the events database (with `events.db-wal` and `events.db-shm` while in use); a damaged one a repair has replaced is kept beside it as `events.db.damaged-<time>` |
 | `data/exports/` | the data viewer's exports |
 | `data/alarm_state.json` | alarm acknowledgements, shelves and first-out |
+| `data/fluence/` | the stage meter's dose records: `fluence_log.csv`, each dose's readings, the dose running |
+| `data/stage_meter/` | the stage meter's readings by day, snapshots, and where it found the display |
 | `SystemLogs/` | each program's log file |
 | `config/backups/` | previous versions of config files changed in the HMI |
 | OneDrive folder | the nightly backup |
