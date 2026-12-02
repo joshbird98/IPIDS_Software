@@ -434,6 +434,12 @@ class PlanRunner:
         if self.running and isinstance(value, dict) and value.get("reset_progress"):
             raise PlanError("the plan is running: stop it before resetting its progress")
         p, warnings = check_plan(value, old)
+        if old is not None and old.edge_caliper_mm is not None:
+            if p.edge_caliper_mm is None and self.running:      # (the sample can't have changed: its edge stays)
+                p.edge_caliper_mm = old.edge_caliper_mm
+                warnings = plan_warnings(p)
+            if p.edge_caliper_mm == old.edge_caliper_mm and not p.edge_note:
+                p.edge_note = old.edge_note                     # (how it was found)
         cur = self.spot if self.running else None
         at = old.spots[self.stage_at].name if (old and self.stage_at is not None and self.stage_at < len(old.spots)) \
             else None

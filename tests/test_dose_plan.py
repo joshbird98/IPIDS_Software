@@ -378,6 +378,12 @@ def test_the_schedule_changed_while_it_runs(tmp_path):
     assert rec.s.spec["target_cm2"] == 3e16 and runner.plan.spots[0].status == "active"
     assert runner.plan.spots[runner.stage_at].name == "A"
     assert any("changed while running: added A2; taken out B; changed A, C" in e[1] for e in events)
+    runner.plan.edge_note = "found 2026-12-02 09:00"
+    template = runner.plan.definition()
+    template["edge_caliper_mm"] = None                   # (a plan made in advance, sent while this one runs)
+    runner.set_plan(template)
+    assert runner.plan.edge_caliper_mm == 20.0 and runner.plan.edge_note == "found 2026-12-02 09:00"
+    assert not any("no edge reference" in w for w in runner.plan_warnings)
     moved = runner.plan.definition()
     moved["spots"][0]["distance_mm"] = 8.0
     with pytest.raises(PlanError, match="under way"):

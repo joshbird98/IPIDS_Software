@@ -371,8 +371,28 @@ def test_the_editor_with_the_coupon_each_spots_beam_a_shift_and_a_running_plan(a
     places = ui.SampleView._places(dlg.preview.view["spots"])
     assert len(places) == 10 and places[0]["name"] == "D (2 phases, 1 done)" and places[0]["status"] == "active"
     assert places[3]["name"] == "R15 (5 phases)" and places[3]["phase_names"][0] == "R15.1"
+    from PyQt6.QtWidgets import QFileDialog
+    here = dict(coupon, edge_caliper_mm=31.5, caliper_inwards=-1, mass_offset_A=0.41,
+                spots=[{"name": "X", "distance_mm": 5.0, "bias_kV": 0.0, "target_cm2": 1e15}])
+    mine = ui.PlanDialog(None, here)
+    monkeypatch.setattr(QFileDialog, "getOpenFileName", staticmethod(
+        lambda *a, **k: (os.path.join(ui.SHIPPED_PLANS_DIR, "coupon_full_overpolish.json"), "")))
+    mine.ed_edge.setText("31.5")
+    mine.tbl.setCurrentCell(0, 0)
+    mine.tbl.item(0, 1).setText("5,0")                  # (a mistyped distance survives the table being rebuilt)
+    mine.add_row()
+    mine.move(1)
+    assert mine.plan()["spots"][1]["distance_mm"] == "5,0" and mine.ed_edge.text() == "31.5"
+    mine.load()                                         # (a plan made in advance: this stage's settings stay)
+    q, _ = check_plan(mine.plan())
+    assert q.edge_caliper_mm == 31.5 and q.caliper_inwards == -1 and q.mass_offset_A == pytest.approx(0.41)
+    assert q.name == "Coupon 2026-12, over-polish 2.25e18" and len(q.spots) == 23
+    assert "kept this sample's edge reference (caliper 31.5 mm)" in mine.lbl_loaded.text()
     drawing = ui.SampleView(min_height=200)
     drawing.resize(380, 560)
     drawing.set_view(dict(dlg.preview.view, spot="D.2", beam_at_mm=38.0, stage="inserted"))
     img = QImage(380, 560, QImage.Format.Format_ARGB32)
     drawing.render(QPainter(img))                       # (the reach shaded, the phases drawn as one)
+    spread = ui.SampleView._spread([100, 104, 108, 112, 300], 15, 8, 320)
+    assert all(b - a >= 15 - 1e-9 for a, b in zip(spread, spread[1:])) and spread[-1] == 300
+    assert spread[0] == pytest.approx(106 - 1.5 * 15)  # (a crowd centred on where its labels want to be)

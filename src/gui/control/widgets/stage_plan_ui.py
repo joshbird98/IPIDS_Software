@@ -45,6 +45,16 @@ def _num_item(value, fmt="{:g}", editable=True):
     return item
 
 
+def _fmt(v) -> str:
+    """A number for a cell or field ('' for none), or the text as typed if it isn't one (the check says why)."""
+    if v is None or (isinstance(v, str) and not v.strip()):
+        return ""
+    try:
+        return f"{float(v):g}"
+    except (TypeError, ValueError):
+        return str(v)
+
+
 def _alpha(c: QColor, a: int) -> QColor:
     c = QColor(c)
     c.setAlpha(a)
@@ -814,6 +824,10 @@ class PlanDialog(QDialog):
             b.clicked.connect(slot)
             rows.addWidget(b)
         lay.addLayout(rows)
+        self.lbl_loaded = QLabel("")
+        set_role(self.lbl_loaded, "caption")
+        self.lbl_loaded.setVisible(False)
+        lay.addWidget(self.lbl_loaded)
         self.lbl_warn = QLabel("")
         self.lbl_warn.setWordWrap(True)
         set_role(self.lbl_warn, "warning")
@@ -877,8 +891,7 @@ class PlanDialog(QDialog):
         self.cb_shape.setCurrentText(p.get("shape") or "round")
         self.sp_energy.setValue(float(p.get("beam_energy_keV") or 28.0))
         self.cb_basis.setCurrentIndex(1 if p.get("area_basis") == "model" else 0)
-        edge = p.get("edge_caliper_mm")
-        self.ed_edge.setText("" if edge is None else f"{edge:g}")
+        self.ed_edge.setText(_fmt(p.get("edge_caliper_mm")))         # (a number, or the text typed: plan()'s)
         self.cb_inwards.setChecked(int(p.get("caliper_inwards", 1) or 1) > 0)
         park = p.get("park_amu")
         self.cb_park.setChecked(park is not None)
@@ -938,14 +951,12 @@ class PlanDialog(QDialog):
         self.tbl.insertRow(r)
         self.tbl.setItem(r, 0, QTableWidgetItem(str(s.get("name") or "")))
         for c, key in ((1, "distance_mm"), (2, "bias_kV"), (3, "target_cm2"), (4, "spot_mm")):
-            v = s.get(key)
-            self.tbl.setItem(r, c, QTableWidgetItem("" if v in (None, "") else f"{float(v):g}"))
+            self.tbl.setItem(r, c, QTableWidgetItem(_fmt(s.get(key))))
         notes = QTableWidgetItem(str(s.get("notes") or ""))
         notes.setToolTip(notes.text())
         self.tbl.setItem(r, 5, notes)
         self.tbl.setItem(r, 6, QTableWidgetItem(str(s.get("species") or "")))
-        m = s.get("mass_amu")
-        self.tbl.setItem(r, 7, QTableWidgetItem("" if m in (None, "") else f"{float(m):g}"))
+        self.tbl.setItem(r, 7, QTableWidgetItem(_fmt(s.get("mass_amu"))))
         for c in range(self.FIRST_WORKED, len(self.COLS)):
             self.tbl.setItem(r, c, _num_item(None, editable=False))
         self._filling = was
@@ -1056,7 +1067,17 @@ class PlanDialog(QDialog):
         except (OSError, ValueError, PlanError) as e:
             QMessageBox.warning(self, "Load a plan", f"{os.path.basename(path)} can't be used: {e}")
             return
+        kept = []
+        if p.get("edge_caliper_mm") in (None, ""):          # a plan made in advance: the stage's own settings stay
+            now = self.plan()
+            if now.get("edge_caliper_mm") not in (None, ""):
+                p["edge_caliper_mm"] = now["edge_caliper_mm"]
+                kept.append(f"this sample's edge reference (caliper {now['edge_caliper_mm']} mm)")
+            p["caliper_inwards"], p["mass_offset_A"] = now["caliper_inwards"], now["mass_offset_A"]
+            kept.append("the caliper's direction and the mass calibration's offset")
         self.set_plan(p)
+        self.lbl_loaded.setText(f"Loaded {os.path.basename(path)}" + (": kept " + " and ".join(kept) if kept else ""))
+        self.lbl_loaded.setVisible(True)
 
     def save_as(self):
         os.makedirs(PLANS_DIR, exist_ok=True)
