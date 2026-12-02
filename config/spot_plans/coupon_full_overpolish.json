@@ -1,0 +1,209 @@
+{
+ "name": "Coupon 2026-12, over-polish 2.25e18",
+ "species": "28Si-",
+ "mass_amu": 28.0,
+ "atoms_per_ion": 1,
+ "charge_per_ion": 1,
+ "aperture_mm": 1.4,
+ "shape": "round",
+ "beam_energy_keV": 28.0,
+ "area_basis": "model",
+ "edge_caliper_mm": null,
+ "caliper_inwards": 1,
+ "park_amu": 27.5,
+ "mass_offset_A": 0.223,
+ "drift_pct": 10.0,
+ "recal_min": 20.0,
+ "closing_check": true,
+ "dark_s": 30.0,
+ "sample_w_mm": 10.0,
+ "sample_h_mm": 60.0,
+ "beam_x_mm": null,
+ "reach_mm": 40.0,
+ "spots": [
+  {
+   "name": "D.1",
+   "distance_mm": 38.0,
+   "bias_kV": 30.0,
+   "target_cm2": 7.5e+17,
+   "spot_mm": null,
+   "notes": "D: the polish shown: 58 keV then 28 keV at one place (main 1 of 2, 58 keV)"
+  },
+  {
+   "name": "D.2",
+   "distance_mm": 38.0,
+   "bias_kV": 0.0,
+   "target_cm2": 7.5e+17,
+   "spot_mm": null,
+   "notes": "D: the polish shown: 58 keV then 28 keV at one place (polish 2 of 2, 28 keV)"
+  },
+  {
+   "name": "S075",
+   "distance_mm": 35.0,
+   "bias_kV": 30.0,
+   "target_cm2": 7.5e+17,
+   "spot_mm": null,
+   "notes": "S075: D's 58 keV alone; the biased spot size (M at +30 kV)"
+  },
+  {
+   "name": "P075",
+   "distance_mm": 32.0,
+   "bias_kV": 0.0,
+   "target_cm2": 7.5e+17,
+   "spot_mm": null,
+   "notes": "P075: D's 28 keV alone; the unbiased spot size (M = 1)"
+  },
+  {
+   "name": "R15.1",
+   "distance_mm": 29.0,
+   "bias_kV": 30.0,
+   "target_cm2": 3.75e+17,
+   "spot_mm": null,
+   "notes": "R15: a stepped ramp from 58 to 28 keV, near the best polish for its charge (main 1 of 5, 58 keV)"
+  },
+  {
+   "name": "R15.2",
+   "distance_mm": 29.0,
+   "bias_kV": 25.0,
+   "target_cm2": 2.9e+17,
+   "spot_mm": null,
+   "notes": "R15: a stepped ramp from 58 to 28 keV, near the best polish for its charge (ramp step 2 of 5, 53 keV)"
+  },
+  {
+   "name": "R15.3",
+   "distance_mm": 29.0,
+   "bias_kV": 15.0,
+   "target_cm2": 2.9e+17,
+   "spot_mm": null,
+   "notes": "R15: a stepped ramp from 58 to 28 keV, near the best polish for its charge (ramp step 3 of 5, 43 keV)"
+  },
+  {
+   "name": "R15.4",
+   "distance_mm": 29.0,
+   "bias_kV": 5.0,
+   "target_cm2": 2.9e+17,
+   "spot_mm": null,
+   "notes": "R15: a stepped ramp from 58 to 28 keV, near the best polish for its charge (ramp step 4 of 5, 33 keV)"
+  },
+  {
+   "name": "R15.5",
+   "distance_mm": 29.0,
+   "bias_kV": 0.0,
+   "target_cm2": 2.55e+17,
+   "spot_mm": null,
+   "notes": "R15: a stepped ramp from 58 to 28 keV, near the best polish for its charge (polish 5 of 5, 28 keV)"
+  },
+  {
+   "name": "R15+O.1",
+   "distance_mm": 26.0,
+   "bias_kV": 30.0,
+   "target_cm2": 3.75e+17,
+   "spot_mm": null,
+   "notes": "R15+O: R15, then over-polished at 28 keV: the sign of the change tells the physics apart (main 1 of 5, 58 keV)"
+  },
+  {
+   "name": "R15+O.2",
+   "distance_mm": 26.0,
+   "bias_kV": 25.0,
+   "target_cm2": 2.9e+17,
+   "spot_mm": null,
+   "notes": "R15+O: R15, then over-polished at 28 keV: the sign of the change tells the physics apart (ramp step 2 of 5, 53 keV)"
+  },
+  {
+   "name": "R15+O.3",
+   "distance_mm": 26.0,
+   "bias_kV": 15.0,
+   "target_cm2": 2.9e+17,
+   "spot_mm": null,
+   "notes": "R15+O: R15, then over-polished at 28 keV: the sign of the change tells the physics apart (ramp step 3 of 5, 43 keV)"
+  },
+  {
+   "name": "R15+O.4",
+   "distance_mm": 26.0,
+   "bias_kV": 5.0,
+   "target_cm2": 2.9e+17,
+   "spot_mm": null,
+   "notes": "R15+O: R15, then over-polished at 28 keV: the sign of the change tells the physics apart (ramp step 4 of 5, 33 keV)"
+  },
+  {
+   "name": "R15+O.5",
+   "distance_mm": 26.0,
+   "bias_kV": 0.0,
+   "target_cm2": 2.505e+18,
+   "spot_mm": null,
+   "notes": "R15+O: R15, then over-polished at 28 keV: the sign of the change tells the physics apart (polish 5 of 5, 28 keV)"
+  },
+  {
+   "name": "A58",
+   "distance_mm": 23.0,
+   "bias_kV": 30.0,
+   "target_cm2": 1.5e+18,
+   "spot_mm": null,
+   "notes": "A58: 1.5e18 at 58 keV alone"
+  },
+  {
+   "name": "A45",
+   "distance_mm": 20.0,
+   "bias_kV": 17.0,
+   "target_cm2": 1.5e+18,
+   "spot_mm": null,
+   "notes": "A45: 1.5e18 at 45 keV alone; the spot size at +17 kV"
+  },
+  {
+   "name": "R075.1",
+   "distance_mm": 17.0,
+   "bias_kV": 25.0,
+   "target_cm2": 1.625e+17,
+   "spot_mm": null,
+   "notes": "R075: a ramp alone, half the charge of R15 (ramp step 1 of 4, 53 keV)"
+  },
+  {
+   "name": "R075.2",
+   "distance_mm": 17.0,
+   "bias_kV": 15.0,
+   "target_cm2": 1.625e+17,
+   "spot_mm": null,
+   "notes": "R075: a ramp alone, half the charge of R15 (ramp step 2 of 4, 43 keV)"
+  },
+  {
+   "name": "R075.3",
+   "distance_mm": 17.0,
+   "bias_kV": 5.0,
+   "target_cm2": 1.625e+17,
+   "spot_mm": null,
+   "notes": "R075: a ramp alone, half the charge of R15 (ramp step 3 of 4, 33 keV)"
+  },
+  {
+   "name": "R075.4",
+   "distance_mm": 17.0,
+   "bias_kV": 0.0,
+   "target_cm2": 2.625e+17,
+   "spot_mm": null,
+   "notes": "R075: a ramp alone, half the charge of R15 (polish 4 of 4, 28 keV)"
+  },
+  {
+   "name": "F.1",
+   "distance_mm": 14.0,
+   "bias_kV": 30.0,
+   "target_cm2": 4.5e+17,
+   "spot_mm": null,
+   "notes": "F: a lighter main stage and polish (4.5e17 + 3e17) (main 1 of 2, 58 keV)"
+  },
+  {
+   "name": "F.2",
+   "distance_mm": 14.0,
+   "bias_kV": 0.0,
+   "target_cm2": 3e+17,
+   "spot_mm": null,
+   "notes": "F: a lighter main stage and polish (4.5e17 + 3e17) (polish 2 of 2, 28 keV)"
+  },
+  {
+   "name": "S075r",
+   "distance_mm": 11.0,
+   "bias_kV": 30.0,
+   "target_cm2": 7.5e+17,
+   "spot_mm": null,
+   "notes": "S075r: S075 again: the spot-to-spot scatter"
+  }
+ ]
+}

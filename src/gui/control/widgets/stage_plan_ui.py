@@ -15,7 +15,7 @@ import os
 import time
 
 from PyQt6.QtCore import QPointF, QRectF, QSize, Qt
-from PyQt6.QtGui import QColor, QFont, QPainter, QPen
+from PyQt6.QtGui import QBrush, QColor, QFont, QPainter, QPen
 from PyQt6.QtWidgets import (QAbstractItemView, QCheckBox, QComboBox, QDialog, QDialogButtonBox, QDoubleSpinBox,
                              QFileDialog, QFormLayout, QGridLayout, QGroupBox, QHBoxLayout, QHeaderView, QLabel,
                              QLineEdit, QMessageBox, QPushButton, QSpinBox, QTableWidget, QTableWidgetItem,
@@ -23,13 +23,15 @@ from PyQt6.QtWidgets import (QAbstractItemView, QCheckBox, QComboBox, QDialog, Q
 
 from src.core.dose_plan import PlanError, check_plan, magnification
 from src.core.dose_recorder import FLUENCE_DIR
+from src.core.paths import CONFIG_DIR
 from src.gui import theme
 from src.gui.style import chip, set_ink, set_role, set_tone
 
 DOSE = "ion_beam.endstation.dose"
 PLAN = "ion_beam.endstation.dose_plan"
 MAGNET_SP = "ion_beam.beamline.magnet.sp_requested_current"
-PLANS_DIR = os.path.join(FLUENCE_DIR, "plans")
+PLANS_DIR = os.path.join(FLUENCE_DIR, "plans")             # plans saved from the editor
+SHIPPED_PLANS_DIR = os.path.join(CONFIG_DIR, "spot_plans")  # plans that come with the software
 CONFIRM = {"abort_spot": "Abort this spot? Its dose so far is logged, marked aborted.",
            "stop_plan": "Stop the plan? A dose under way is aborted (and logged); the plan keeps its progress.",
            "skip_spot": "Skip this spot? It stays in the plan, marked skipped."}
@@ -89,12 +91,12 @@ class SampleView(QWidget):
         W, H = float(sample.get("w_mm") or 10.0), float(sample.get("h_mm") or 10.0)
         bx = sample.get("beam_x_mm")
         bx = W / 2 if bx is None else float(bx)
-        spots = v.get("spots") or []
+        spots = self._places(v.get("spots") or [])
         font = QFont(self.font())
         qp.setFont(font)
         fm = qp.fontMetrics()
         label_w = max([fm.horizontalAdvance(self._label(s)) for s in spots] + [fm.horizontalAdvance("edge 00.00 mm")])
-        left, right, top, bottom = 14, label_w + 34, 16, 46
+        left, right, top, bottom = 14, label_w + 46, 16, 46
         aw, ah = max(10, self.width() - left - right), max(10, self.height() - top - bottom)
         k = min(aw / W, ah / H)                             # pixels per mm
         x0 = left + (aw - W * k) / 2
@@ -110,6 +112,18 @@ class SampleView(QWidget):
         qp.setPen(QPen(theme.color("border_strong"), 1.5))
         qp.setBrush(theme.color("card_alt"))
         qp.drawRect(QRectF(X(0), Y(H), W * k, H * k))
+        reach = sample.get("reach_mm")
+        if reach is not None and 0 < float(reach) < H:     # beyond where the stage can bring the beam
+            reach = float(reach)
+            qp.setPen(Qt.PenStyle.NoPen)
+            qp.setBrush(QBrush(_alpha(theme.color("text_faint"), 70), Qt.BrushStyle.BDiagPattern))
+            qp.drawRect(QRectF(X(0), Y(H), W * k, (H - reach) * k))
+            qp.setPen(QPen(theme.color("text_muted"), 1, Qt.PenStyle.DashLine))
+            qp.drawLine(QPointF(X(0), Y(reach)), QPointF(X(W), Y(reach)))
+            fits = [t for t in (f"beyond the stage's reach ({reach:g} mm)", "beyond the stage's reach", "out of reach")
+                    if fm.horizontalAdvance(t) <= W * k - 8]
+            if fits and (H - reach) * k > fm.height() + 6:
+                qp.drawText(QPointF(X(0) + 4, Y(H) + fm.ascent() + 3), fits[0])
         qp.setPen(QPen(accent, 2.5))
         qp.drawLine(QPointF(X(0), Y(0)), QPointF(X(W), Y(0)))
         qp.setPen(QPen(faint, 1, Qt.PenStyle.DashLine))
@@ -121,12 +135,14 @@ class SampleView(QWidget):
             qp.setPen(Qt.PenStyle.NoPen)
             qp.setBrush(_alpha(warn, 45))
             qp.drawRect(QRectF(X(bx) - widest * k / 2, Y(at), widest * k, at * k))
+        labels = []                                         # (where it points from, its y, text, colour)
         for s in spots:
             d = float(s.get("distance_mm") or 0.0)
             r = float(s.get("spot_mm") or 1.0) * k / 2
             rf = float(s.get("footprint_mm") or 0.0) * k / 2
             c = QPointF(X(bx), Y(d))
             status = s.get("status") or "pending"
+            is_current = bool(current) and (s.get("name") == current or current in (s.get("phase_names") or ()))
             if rf > r + 0.5:
                 qp.setPen(QPen(faint, 1, Qt.PenStyle.DotLine))
                 qp.setBrush(Qt.BrushStyle.NoBrush)
@@ -134,7 +150,7 @@ class SampleView(QWidget):
             if status == "done":
                 qp.setPen(QPen(ok, 1.5))
                 qp.setBrush(_alpha(ok, 170))
-            elif status == "active" or s.get("name") == current:
+            elif status == "active" or is_current:
                 qp.setPen(QPen(accent, 3.0))
                 qp.setBrush(_alpha(accent, 110 if self.flash else 50))
             elif status == "aborted":
@@ -151,13 +167,21 @@ class SampleView(QWidget):
                 qp.drawLine(QPointF(c.x() - r, c.y() - r), QPointF(c.x() + r, c.y() + r))
                 if status == "aborted":
                     qp.drawLine(QPointF(c.x() - r, c.y() + r), QPointF(c.x() + r, c.y() - r))
-            lx = X(W) + 10
-            qp.setPen(QPen(faint, 1))
-            qp.drawLine(QPointF(c.x() + max(r, rf) + 2, c.y()), QPointF(lx - 3, c.y()))
-            qp.setPen(accent if (status == "active" or s.get("name") == current) else
-                      ok if status == "done" else fault if status == "aborted" else text if status == "pending"
-                      else faint)
-            qp.drawText(QPointF(lx, c.y() + fm.ascent() / 2 - 1), self._label(s))
+            labels.append((QPointF(c.x() + max(r, rf) + 2, c.y()), c.y(), self._label(s),
+                           accent if (status == "active" or is_current) else ok if status == "done" else
+                           fault if status == "aborted" else text if status == "pending" else faint))
+        edge = v.get("edge_mm")                             # the edge reference, labelled with the spots
+        labels.append((QPointF(X(W) + 2, Y(0)), Y(0), "edge" + (f" {edge:.2f} mm" if edge is not None else ""), accent))
+        labels.sort(key=lambda a: a[1])
+        lx = X(W) + 22
+        for (p0, _, label, colour), y in zip(labels, self._spread([a[1] for a in labels], fm.height() + 1,
+                                                                   fm.height() / 2, self.height() - 22)):
+            qp.setPen(QPen(_alpha(colour, 140) if colour == accent and label.startswith("edge") else faint, 1))
+            knee = QPointF(max(p0.x(), X(W) + 4), p0.y())  # (along to the sample's side, then to the label)
+            qp.drawLine(p0, knee)
+            qp.drawLine(knee, QPointF(lx - 3, y))
+            qp.setPen(colour)
+            qp.drawText(QPointF(lx, y + fm.ascent() / 2 - 1), label)
         if at is not None:                                  # where the beam meets the sample now
             c = QPointF(X(bx), Y(at))
             qp.setPen(QPen(muted if parked else fault, 2))
@@ -178,17 +202,71 @@ class SampleView(QWidget):
         elif stage:
             qp.setPen(muted)
             qp.drawText(QPointF(X(0), Y(0) + 24), "where the stage is: not said")
-        edge = v.get("edge_mm")                             # the edge reference, labelled with the spots
-        lx = X(W) + 10
-        qp.setPen(QPen(_alpha(accent, 140), 1))
-        qp.drawLine(QPointF(X(W) + 2, Y(0)), QPointF(lx - 3, Y(0)))
-        qp.setPen(accent)
-        qp.drawText(QPointF(lx, Y(0) + fm.ascent() / 2 - 1), "edge" + (f" {edge:.2f} mm" if edge is not None else ""))
-        qp.setPen(QPen(muted, 1.5))                         # a 1 mm scale bar
-        sb_x, sb_y = X(W) - k, self.height() - 10
+        size = f"{W:g} × {H:g} mm"                          # the sample's size, then a 1 mm scale bar beside it
+        qp.setPen(QPen(muted, 1.5))
+        qp.drawText(QPointF(X(0), self.height() - 6), size)
+        sb_x, sb_y = X(0) + fm.horizontalAdvance(size) + 14, self.height() - 10
         qp.drawLine(QPointF(sb_x, sb_y), QPointF(sb_x + k, sb_y))
-        qp.drawText(QPointF(sb_x - fm.horizontalAdvance("1 mm ") , sb_y + 4), "1 mm")
-        qp.drawText(QPointF(X(0), self.height() - 6), f"{W:g} × {H:g} mm")
+        qp.drawText(QPointF(sb_x + k + 5, self.height() - 6), "1 mm")
+
+    @staticmethod
+    def _spread(ys, gap, lo, hi):
+        """Where to put labels that want to be at ys (ascending): at least gap apart, each crowd of labels centred
+        on where its labels want to be, all between lo and hi (squeezed closer if they can't all fit)."""
+        if not ys:
+            return []
+        gap = min(gap, (hi - lo) / max(1, len(ys) - 1)) if hi > lo else gap
+        groups = [[y, [y]] for y in ys]                     # [the first label's y, where its labels want to be]
+
+        def place(g):
+            n = len(g[1])
+            g[0] = min(max(sum(g[1]) / n - (n - 1) * gap / 2, lo), max(lo, hi - (n - 1) * gap))
+        for g in groups:
+            place(g)
+        merged = True
+        while merged:
+            merged = False
+            for i in range(len(groups) - 1):
+                a, b = groups[i], groups[i + 1]
+                if a[0] + len(a[1]) * gap > b[0] + 1e-6:
+                    a[1].extend(b[1])
+                    del groups[i + 1]
+                    place(a)
+                    merged = True
+                    break
+        return [g[0] + j * gap for g in groups for j in range(len(g[1]))]
+
+    @staticmethod
+    def _places(spots):
+        """Spots at the same place (the phases of one spot, one after another) drawn as one: the largest footprint,
+        under way if any phase is, done when all are."""
+        out = {}
+        for s in spots:
+            key = round(float(s.get("distance_mm") or 0.0), 3)
+            out.setdefault(key, []).append(s)
+        merged = []
+        for group in out.values():
+            if len(group) == 1:
+                merged.append(group[0])
+                continue
+            st = [g.get("status") or "pending" for g in group]
+            status = ("active" if "active" in st else "done" if all(x == "done" for x in st) else
+                      "aborted" if "aborted" in st else "skipped" if all(x == "skipped" for x in st) else "pending")
+            names = [str(g.get("name") or "") for g in group]
+            stem = os.path.commonprefix(names).rstrip(". -_") or " + ".join(names)
+            done = sum(1 for x in st if x == "done")
+            total = None
+            if status == "done":                    # the phases' fluences add up at the one place
+                try:
+                    total = sum(float(g.get("fluence_cm2")) for g in group)
+                except (TypeError, ValueError):
+                    total = None
+            merged.append(dict(group[0], name=f"{stem} ({len(group)} phases" + (f", {done} done)" if done else ")"),
+                               status=status, spot_mm=max(float(g.get("spot_mm") or 0) for g in group),
+                               footprint_mm=max(float(g.get("footprint_mm") or 0) for g in group),
+                               passes=max(int(g.get("passes") or 0) for g in group),
+                               fluence_cm2=total, phase_names=names))
+        return merged
 
     @staticmethod
     def _label(s) -> str:
@@ -414,8 +492,9 @@ class PlanSection:
             todo = sum(1 for s in spots if s.get("status") in ("pending", "active"))
             self.chip.setText(f"'{name}': {done} of {len(spots)} done" + ("" if todo else ", none to do"))
             set_tone(self.chip, "ok" if not todo else "info")
-        self.btn_edit.setEnabled(online and not running)
-        self.btn_edit.setToolTip("" if not running else "Stop the plan to change it")
+        self.btn_edit.setEnabled(online)
+        self.btn_edit.setToolTip("Change the spots still to do, add or take out spots, or change this spot's target, "
+                                 "while the plan runs" if running else "")
         self.btn_start.setVisible(not running)
         self.btn_start.setEnabled(online and loaded and not bool(d.get(f"{DOSE}.stat_active")))
         self.card.setVisible(running)
@@ -516,7 +595,8 @@ class PlanSection:
                 phi, cc = s.get("fluence_cm2"), s.get("closing_check_pct")
                 done = (f"{float(phi):.3g}" if phi not in (None, "") else "done") + \
                        (f" ({cc:+.1f} %)" if isinstance(cc, (int, float)) else "")
-            values = [s.get("name", ""), f"{s.get('distance_mm', 0):.2f}",
+            name = s.get("name", "") + (f" · {s['species']}" if s.get("species") else "")
+            values = [name, f"{s.get('distance_mm', 0):.2f}",
                       "" if s.get("caliper_mm") is None else f"{s['caliper_mm']:.2f}", f"{s.get('bias_kV', 0):+.1f}",
                       f"{s.get('energy_keV', 0):.1f}", f"{s.get('spot_mm', 0):.2f}", f"{s.get('target_cm2', 0):.3g}",
                       done + (f" · swept {s['passes']}×" if s.get("passes") else "")]
@@ -543,7 +623,7 @@ class PlanSection:
         mc = getattr(self.panel, "mass_calibration", None)
         cal = mc() if callable(mc) else None
         dlg = PlanDialog(self.group, d.get(f"{PLAN}.definition"), d.get(f"{PLAN}.spots") or [],
-                         mass_offset=None if not cal else cal.get("i_off"))
+                         mass_offset=None if not cal else cal.get("i_off"), running=bool(d.get(f"{PLAN}.running")))
         if dlg.exec() == QDialog.DialogCode.Accepted and dlg.result_plan is not None:
             self.panel.send(f"{DOSE}.cmd_plan_set", dlg.result_plan)
 
@@ -616,10 +696,11 @@ class LadderDialog(QDialog):
 class PlanDialog(QDialog):
     """Make or change the spot plan. result_plan: the plan to send (a dict), once accepted."""
 
-    COLS = ["Spot", "Edge→ (mm)", "Bias (kV)", "Target (cm⁻²)", "Ø given (mm)", "Notes", "Caliper (mm)", "keV",
-            "Ø model (mm)", "Status"]
+    COLS = ["Spot", "Edge→ (mm)", "Bias (kV)", "Target (cm⁻²)", "Ø given (mm)", "Notes", "Beam", "amu",
+            "Caliper (mm)", "keV", "Ø model (mm)", "Status"]
+    FIRST_WORKED = 8                    # (the columns from here on are worked out, not typed)
 
-    def __init__(self, parent, definition=None, progress=(), mass_offset=None):
+    def __init__(self, parent, definition=None, progress=(), mass_offset=None, running=False):
         super().__init__(parent)
         self.setWindowTitle("Spot plan")
         self.resize(1180, 720)
@@ -688,6 +769,9 @@ class PlanDialog(QDialog):
         self.sp_bx = self._spin(-0.01, 300.0, 2, " mm", "Where the beam crosses the sample, from its left edge (the "
                                 "stage only moves up and down, so every spot is on this line)")
         self.sp_bx.setSpecialValueText("the middle")
+        self.sp_reach = self._spin(-0.01, 300.0, 2, " mm", "How far up the sample, from its bottom edge, the stage "
+                                   "can bring the beam: spots beyond it are flagged, and the drawing shades the rest")
+        self.sp_reach.setSpecialValueText("not known")
         size = QHBoxLayout()
         size.addWidget(self.sp_w)
         size.addWidget(QLabel("×"))
@@ -702,22 +786,25 @@ class PlanDialog(QDialog):
         right.addRow("Dark averaged over", self.sp_dark)
         left.addRow("Sample (W × H)", size)
         left.addRow("Beam crosses at", self.sp_bx)
+        left.addRow("Stage reaches", self.sp_reach)
 
         middle = QHBoxLayout()
         lay.addLayout(middle, 1)
         self.tbl = QTableWidget(0, len(self.COLS))
         self.tbl.setHorizontalHeaderLabels(self.COLS)
         self.tbl.horizontalHeader().setSectionResizeMode(QHeaderView.ResizeMode.ResizeToContents)
+        self.tbl.horizontalHeader().setSectionResizeMode(5, QHeaderView.ResizeMode.Interactive)
+        self.tbl.setColumnWidth(5, 220)                     # (notes run long: the whole note is in its tooltip)
         self.tbl.horizontalHeader().setStretchLastSection(True)
         self.tbl.setToolTip("Highest on the sample first (the stage furthest in): the beam, swept across the sample "
                             "as the stage moves, then only ever crosses spots still to come")
-        middle.addWidget(self.tbl, 3)
+        middle.addWidget(self.tbl, 5)
         self.preview = SampleView(self, min_height=260)
         self.preview.setMinimumWidth(260)
         middle.addWidget(self.preview, 2)
         rows = QHBoxLayout()
         for text, slot in (("Add", self.add_row), ("Remove", self.remove_row), ("Up", lambda: self.move(-1)),
-                           ("Down", lambda: self.move(1)), ("Fill...", self.fill)):
+                           ("Down", lambda: self.move(1)), ("Fill...", self.fill), ("Shift...", self.shift)):
             b = QPushButton(text)
             b.clicked.connect(slot)
             rows.addWidget(b)
@@ -734,6 +821,14 @@ class PlanDialog(QDialog):
         bottom = QHBoxLayout()
         self.cb_reset = QCheckBox("Reset the progress (every spot to do again)")
         bottom.addWidget(self.cb_reset)
+        self.running = running
+        if running:
+            self.cb_reset.setEnabled(False)
+            note = QLabel("The plan is running: the spots still to do can be changed, added, taken out or reordered; "
+                          "the spot under way can change its target and notes only. Spots done keep their results.")
+            note.setWordWrap(True)
+            set_role(note, "caption")
+            lay.addWidget(note)
         bottom.addStretch()
         box = QDialogButtonBox(QDialogButtonBox.StandardButton.Cancel)
         self.btn_send = box.addButton("Send to the service", QDialogButtonBox.ButtonRole.AcceptRole)
@@ -744,7 +839,7 @@ class PlanDialog(QDialog):
         lay.addLayout(bottom)
 
         self.set_plan(definition or self.default_plan(mass_offset))
-        for w in (self.sp_energy, self.sp_aperture, self.sp_charge, self.sp_w, self.sp_h, self.sp_bx):
+        for w in (self.sp_energy, self.sp_aperture, self.sp_charge, self.sp_w, self.sp_h, self.sp_bx, self.sp_reach):
             w.valueChanged.connect(lambda _: self.recompute())
         self.ed_edge.textChanged.connect(lambda _: self.recompute())
         self.cb_inwards.toggled.connect(lambda _: self.recompute())
@@ -798,6 +893,8 @@ class PlanDialog(QDialog):
         self.sp_h.setValue(float(p.get("sample_h_mm") or 10.0))
         bx = p.get("beam_x_mm")
         self.sp_bx.setValue(-0.01 if bx in (None, "") else float(bx))
+        reach = p.get("reach_mm")
+        self.sp_reach.setValue(-0.01 if reach in (None, "") else float(reach))
         self.tbl.setRowCount(0)
         for s in p.get("spots") or []:
             self.add_row(s)
@@ -809,7 +906,8 @@ class PlanDialog(QDialog):
         for r in range(self.tbl.rowCount()):
             cell = lambda c: (self.tbl.item(r, c).text().strip() if self.tbl.item(r, c) else "")
             spots.append({"name": cell(0), "distance_mm": cell(1), "bias_kV": cell(2) or 0, "target_cm2": cell(3),
-                          "spot_mm": cell(4) or None, "notes": cell(5)})
+                          "spot_mm": cell(4) or None, "notes": cell(5), "species": cell(6),
+                          "mass_amu": cell(7) or None})
         edge = self.ed_edge.text().strip()
         return {"name": self.ed_name.text().strip(), "species": self.ed_species.text().strip(),
                 "mass_amu": self.sp_mass.value(), "atoms_per_ion": self.sp_atoms.value(),
@@ -821,7 +919,8 @@ class PlanDialog(QDialog):
                 "mass_offset_A": self.sp_offset.value(), "drift_pct": self.sp_drift.value(),
                 "recal_min": self.sp_recal.value(), "closing_check": self.cb_closing.isChecked(),
                 "dark_s": self.sp_dark.value(), "sample_w_mm": self.sp_w.value(), "sample_h_mm": self.sp_h.value(),
-                "beam_x_mm": None if self.sp_bx.value() < 0 else self.sp_bx.value(), "spots": spots}
+                "beam_x_mm": None if self.sp_bx.value() < 0 else self.sp_bx.value(),
+                "reach_mm": None if self.sp_reach.value() < 0.5 else self.sp_reach.value(), "spots": spots}
 
     # ------------------------------------------------------------------ the spots
     def add_row(self, s=None):
@@ -841,8 +940,13 @@ class PlanDialog(QDialog):
         for c, key in ((1, "distance_mm"), (2, "bias_kV"), (3, "target_cm2"), (4, "spot_mm")):
             v = s.get(key)
             self.tbl.setItem(r, c, QTableWidgetItem("" if v in (None, "") else f"{float(v):g}"))
-        self.tbl.setItem(r, 5, QTableWidgetItem(str(s.get("notes") or "")))
-        for c in range(6, len(self.COLS)):
+        notes = QTableWidgetItem(str(s.get("notes") or ""))
+        notes.setToolTip(notes.text())
+        self.tbl.setItem(r, 5, notes)
+        self.tbl.setItem(r, 6, QTableWidgetItem(str(s.get("species") or "")))
+        m = s.get("mass_amu")
+        self.tbl.setItem(r, 7, QTableWidgetItem("" if m in (None, "") else f"{float(m):g}"))
+        for c in range(self.FIRST_WORKED, len(self.COLS)):
             self.tbl.setItem(r, c, _num_item(None, editable=False))
         self._filling = was
         self.recompute()
@@ -877,6 +981,22 @@ class PlanDialog(QDialog):
         p["spots"] = new if dlg.cb_replace.isChecked() else p["spots"] + new
         self.set_plan(p)
 
+    def shift(self):
+        """Every spot still to do moved by the same distance (the reachable part of the sample isn't where planned)."""
+        from PyQt6.QtWidgets import QInputDialog
+        mm, ok = QInputDialog.getDouble(self, "Shift the spots", "Move every spot still to do up the sample by (mm; "
+                                        "negative: down)", 0.0, -100.0, 100.0, 2)
+        if not ok or not mm:
+            return
+        p = self.plan()
+        for s in p["spots"]:
+            if self.status.get(s["name"], "pending") in ("pending", "new", ""):
+                try:
+                    s["distance_mm"] = round(float(s["distance_mm"]) + mm, 3)
+                except (TypeError, ValueError):
+                    pass
+        self.set_plan(p)
+
     def recompute(self):
         """The worked-out columns (caliper, energy, the model's spot) and the plan's warnings."""
         if self._filling:
@@ -900,8 +1020,9 @@ class PlanDialog(QDialog):
                               f"{self.sp_aperture.value() * m:.3f}"]
                 except (TypeError, ValueError):
                     values = ["", "", ""]
-                values.append(self.status.get(cell(0), "") or "new")
-                for c, v in zip(range(6, 10), values):
+                status = self.status.get(cell(0), "") or "new"
+                values.append("under way" if status == "active" else status)
+                for c, v in zip(range(self.FIRST_WORKED, self.FIRST_WORKED + 4), values):
                     self.tbl.setItem(r, c, _num_item(None, editable=False))
                     self.tbl.item(r, c).setText(v)
         finally:
@@ -910,7 +1031,8 @@ class PlanDialog(QDialog):
             plan, warnings = check_plan(self.plan())
             self.lbl_warn.setText("\n".join(f"⚠ {w}" for w in warnings))
             self.preview.set_view({
-                "sample": {"w_mm": plan.sample_w_mm, "h_mm": plan.sample_h_mm, "beam_x_mm": plan.beam_x_mm},
+                "sample": {"w_mm": plan.sample_w_mm, "h_mm": plan.sample_h_mm, "beam_x_mm": plan.beam_x_mm,
+                           "reach_mm": plan.reach_mm},
                 "spots": [{"name": sp.name, "distance_mm": sp.distance_mm, "spot_mm": plan.spot_mm(sp),
                            "footprint_mm": plan.footprint_mm(sp), "caliper_mm": plan.caliper(sp),
                            "status": self.status.get(sp.name) or "pending"} for sp in plan.spots],
@@ -922,7 +1044,9 @@ class PlanDialog(QDialog):
     # ------------------------------------------------------------------ files and sending
     def load(self):
         os.makedirs(PLANS_DIR, exist_ok=True)
-        path, _ = QFileDialog.getOpenFileName(self, "Load a plan", PLANS_DIR, "Plans (*.json)")
+        start = SHIPPED_PLANS_DIR if (os.path.isdir(SHIPPED_PLANS_DIR) and not os.listdir(PLANS_DIR)) else PLANS_DIR
+        path, _ = QFileDialog.getOpenFileName(self, "Load a plan (the software's own are in config/spot_plans)",
+                                              start, "Plans (*.json)")
         if not path:
             return
         try:

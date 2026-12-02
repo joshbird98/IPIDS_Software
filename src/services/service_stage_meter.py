@@ -40,8 +40,10 @@ Commands (src/core/commands.py, subsystem "stage_meter"):
     ion_beam.endstation.dose.cmd_measure_dark seconds (beam off, bias on)
     ion_beam.endstation.dose.cmd_set_dark     amps
     ion_beam.endstation.dose.cmd_plan_set     the plan {name, species, aperture_mm, beam_energy_keV,
-                                               edge_caliper_mm, caliper_inwards, drift_pct, recal_min, spots:
-                                               [{name, distance_mm, bias_kV, target_cm2, spot_mm, notes}], ...}
+                                               edge_caliper_mm, caliper_inwards, drift_pct, recal_min, reach_mm,
+                                               spots: [{name, distance_mm, bias_kV, target_cm2, spot_mm, notes,
+                                               species, mass_amu}], ...}; while it runs, the spots still to do
+                                               can change, and the spot under way's target and notes
     ion_beam.endstation.dose.cmd_plan_clear / cmd_plan_start / cmd_plan_stop
     ion_beam.endstation.dose.cmd_plan_action  {action, step, value}: the operator's press in a step
     ion_beam.endstation.stage_meter.cmd_calibration  {r_shunt_ohm, offset_V, polarity, points, note}:

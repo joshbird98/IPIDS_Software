@@ -154,6 +154,8 @@ class Spot:
     target_cm2: float = 1e15
     spot_mm: Optional[float] = None     # its diameter, if not the aperture's image at the bias
     notes: str = ""
+    species: str = ""               # its own beam, if not the plan's (a SIMS standard, say)
+    mass_amu: Optional[float] = None    # and that beam's mass (for the park current)
     status: str = "pending"         # pending, active, done, skipped, aborted
     record_id: str = ""
     result: dict = field(default_factory=dict)
@@ -164,7 +166,7 @@ class Spot:
         return abs(self.bias_kV) > 1e-3
 
 
-DEFINITION = ("name", "distance_mm", "bias_kV", "target_cm2", "spot_mm", "notes")
+DEFINITION = ("name", "distance_mm", "bias_kV", "target_cm2", "spot_mm", "notes", "species", "mass_amu")
 
 
 @dataclass
@@ -190,6 +192,7 @@ class Plan:
     sample_w_mm: float = 10.0           # the sample's size, for the panel's drawing and the plan's checks
     sample_h_mm: float = 10.0           # (height: from the edge reference, its bottom edge, to its top edge)
     beam_x_mm: Optional[float] = None   # where the beam crosses the sample, from its left edge (None: the middle)
+    reach_mm: Optional[float] = None    # how far up the sample (from its bottom edge) the stage can bring the beam
     spots: List[Spot] = field(default_factory=list)
 
     def caliper(self, spot: Spot) -> Optional[float]:
@@ -222,7 +225,7 @@ class Plan:
         return float(self.beam_energy_keV) + self.charge_per_ion * spot.bias_kV
 
     def spec(self, spot: Spot) -> dict:
-        return asdict(DoseSpec(spot=spot.name, species=self.species, atoms_per_ion=self.atoms_per_ion,
+        return asdict(DoseSpec(spot=spot.name, species=spot.species or self.species, atoms_per_ion=self.atoms_per_ion,
                                charge_per_ion=self.charge_per_ion, aperture_mm=self.aperture_mm,
                                magnification=self.count_m(spot), shape=self.shape, target_cm2=spot.target_cm2,
                                bias_kV=spot.bias_kV, notes=spot.notes))
@@ -287,6 +290,7 @@ def check_plan(value, old: Optional[Plan] = None):
     p.sample_h_mm = _num(value, "sample_h_mm", 10.0, 0.5, 300.0, "the sample's height")
     p.beam_x_mm = _num(value, "beam_x_mm", None, 0.0, p.sample_w_mm, "where the beam crosses the sample",
                        allow_none=True)
+    p.reach_mm = _num(value, "reach_mm", None, 0.5, 500.0, "how far up the sample the stage reaches", allow_none=True)
     if p.park_amu is not None and abs(p.park_amu - p.mass_amu) < 0.1:
         raise PlanError(f"parking at {p.park_amu:g} amu is on the {p.mass_amu:g} amu peak itself")
     spots = value.get("spots")
@@ -307,7 +311,8 @@ def check_plan(value, old: Optional[Plan] = None):
                  bias_kV=_num(d, "bias_kV", 0.0, -60.0, 60.0, f"spot {name}'s bias"),
                  target_cm2=_num(d, "target_cm2", None, 1e6, 1e21, f"spot {name}'s target fluence"),
                  spot_mm=_num(d, "spot_mm", None, 0.01, 100.0, f"spot {name}'s diameter", allow_none=True),
-                 notes=str(d.get("notes") or "")[:200])
+                 notes=str(d.get("notes") or "")[:200], species=str(d.get("species") or "").strip()[:40],
+                 mass_amu=_num(d, "mass_amu", None, 0.5, 500.0, f"spot {name}'s mass", allow_none=True))
         try:
             p.model_m(s)
         except ValueError as e:
@@ -322,10 +327,13 @@ def check_plan(value, old: Optional[Plan] = None):
     return p, plan_warnings(p)
 
 
+BIAS_EDGE_MM = 5.0      # a biased spot nearer the bottom edge than this is distorted by the field at the stage's edge
+
+
 def plan_warnings(p: Plan) -> list:
     """What looks wrong in a plan, though it can be used."""
     out = []
-    if not p.species:
+    if not p.species and any(not s.species for s in p.spots):
         out.append("no species given (it goes in each spot's record)")
     if p.edge_caliper_mm is None:
         out.append("no edge reference yet: the plan starts by finding it")
@@ -342,7 +350,15 @@ def plan_warnings(p: Plan) -> list:
         if a.distance_mm + da / 2 > p.sample_h_mm - 0.3:
             out.append(f"spot {a.name} ({da:.2f} mm across, {a.distance_mm:.2f} mm from the edge) reaches past the "
                        f"top of the {p.sample_h_mm:g} mm sample")
+        if p.reach_mm is not None and a.distance_mm > p.reach_mm:
+            out.append(f"spot {a.name} is {a.distance_mm:.2f} mm up the sample, beyond the {p.reach_mm:g} mm the "
+                       f"stage reaches")
+        if a.biased and a.distance_mm < BIAS_EDGE_MM:
+            out.append(f"spot {a.name} is biased and {a.distance_mm:.2f} mm from the bottom edge, where the stage's "
+                       f"edge bends the field and distorts the spot (keep biased spots {BIAS_EDGE_MM:g} mm or more up)")
         for b in spots[k + 1:]:
+            if abs(a.distance_mm - b.distance_mm) < 1e-6:
+                continue                # (the same place: phases of one spot, one after the other)
             gap = abs(a.distance_mm - b.distance_mm) - (da + p.footprint_mm(b)) / 2
             if gap < 0.5:
                 out.append(f"spots {a.name} and {b.name} are {abs(a.distance_mm - b.distance_mm):.2f} mm apart, "
@@ -409,18 +425,71 @@ class PlanRunner:
         return "" if sp is None else ("ratio" if sp.biased else "direct")
 
     def set_plan(self, value, t=None) -> list:
-        """Replace the plan (the progress of spots of the same name kept). Returns the warnings."""
-        if self.running:
-            raise PlanError("the plan is running: stop it before changing it")
-        p, warnings = check_plan(value, self.plan)
+        """Replace the plan (the progress of spots of the same name kept). Returns the warnings.
+
+        While the plan runs, the spots still to do can be changed, added, taken out or reordered, and the spot under
+        way can have its target and notes changed (a dose already counting takes the new target at once); its
+        place, bias, size and beam can't change, nor can it be taken out (skip or abort it first)."""
+        old = self.plan
+        if self.running and isinstance(value, dict) and value.get("reset_progress"):
+            raise PlanError("the plan is running: stop it before resetting its progress")
+        p, warnings = check_plan(value, old)
+        cur = self.spot if self.running else None
+        at = old.spots[self.stage_at].name if (old and self.stage_at is not None and self.stage_at < len(old.spots)) \
+            else None
+        if cur is not None:
+            new = next((s for s in p.spots if s.name == cur.name), None)
+            if new is None:
+                raise PlanError(f"spot {cur.name} is under way: it can't be taken out of the plan (skip or abort it "
+                                f"first)")
+            same = (abs(new.distance_mm - cur.distance_mm) < 1e-9 and abs(new.bias_kV - cur.bias_kV) < 1e-9 and
+                    new.spot_mm == cur.spot_mm and new.species == cur.species and new.mass_amu == cur.mass_amu)
+            if not same and self.step not in ("retract", "bias"):
+                raise PlanError(f"spot {cur.name} is under way: its place, bias, size and beam can't change now "
+                                f"(its target and notes can; or skip it and add it again changed)")
         for s in p.spots:
-            if s.status == "active":
+            if s.status == "active" and (cur is None or s.name != cur.name):
                 s.status = "pending"
+        changes = self._changes(old, p) if self.running else ""
         self.plan, self.plan_warnings = p, warnings
-        self.event(f"Spot plan '{p.name}' set: {len(p.spots)} spots, " +
-                   (f"edge at caliper {p.edge_caliper_mm:.2f} mm" if p.edge_caliper_mm is not None else "no edge yet"))
+        if cur is not None:
+            self.i = next(k for k, s in enumerate(p.spots) if s.name == cur.name)
+            new = p.spots[self.i]
+            if self.rec.active and new.record_id == self.rec.s.record_id and \
+                    (new.target_cm2 != float(self.rec.s.spec.get("target_cm2") or 0) or
+                     new.notes != (self.rec.s.spec.get("notes") or "")):
+                self.rec.s.spec["target_cm2"] = new.target_cm2
+                self.rec.s.spec["notes"] = new.notes
+                self.rec.save()
+        self.stage_at = next((k for k, s in enumerate(p.spots) if s.name == at), None) if at else None
+        if self.running:
+            self.event(f"Spot plan '{p.name}' changed while running: {changes or 'settings only'}")
+        else:
+            self.event(f"Spot plan '{p.name}' set: {len(p.spots)} spots, " +
+                       (f"edge at caliper {p.edge_caliper_mm:.2f} mm" if p.edge_caliper_mm is not None
+                        else "no edge yet"))
         self.save()
         return warnings
+
+    @staticmethod
+    def _changes(old, new) -> str:
+        if old is None:
+            return ""
+        a = {s.name: s for s in old.spots}
+        b = {s.name: s for s in new.spots}
+        out = []
+        added = [n for n in b if n not in a]
+        gone = [n for n in a if n not in b]
+        changed = [n for n in b if n in a and any(getattr(a[n], k) != getattr(b[n], k) for k in DEFINITION)]
+        if added:
+            out.append("added " + ", ".join(added))
+        if gone:
+            out.append("taken out " + ", ".join(gone))
+        if changed:
+            out.append("changed " + ", ".join(changed))
+        if [n for n in b if n in a] != [n for n in a if n in b]:
+            out.append("reordered")
+        return "; ".join(out)
 
     def clear(self):
         if self.running:
@@ -475,7 +544,9 @@ class PlanRunner:
         if p is None or not p.park_amu or not self.peak or self.peak.get("sp") is None:
             return None
         off = p.mass_offset_A
-        return (self.peak["sp"] + off) * math.sqrt(p.park_amu / p.mass_amu) - off
+        sp = self.spot
+        mass = (sp.mass_amu if sp is not None and sp.mass_amu else None) or p.mass_amu
+        return (self.peak["sp"] + off) * math.sqrt(p.park_amu / mass) - off
 
     def at_peak(self, t) -> Optional[bool]:
         """The magnet's readback back on the peak's (None: the magnet isn't being read)."""
@@ -834,7 +905,8 @@ class PlanRunner:
             if self.plan.park_amu:
                 self.attention = "the magnet isn't being read: parking is off for this spot (park by hand)"
         mag = f", magnet {self.peak['sp']:.3f} A (read {self.peak['rb']:.3f} A)" if self.peak else ""
-        self._note(f"magnet on the {self.plan.species or 'beam'} peak" + (f", cup {fmt_A(now)}" if now else "") + mag,
+        self._note(f"magnet on the {self.spot.species or self.plan.species or 'beam'} peak" +
+                   (f", cup {fmt_A(now)}" if now else "") + mag,
                    event=False)
         self._goto("dark", t)
         return "on the peak"
@@ -858,12 +930,33 @@ class PlanRunner:
             self._note(f"dark {fmt_A(last['A'])} (measured {hhmm(last['t'])}) used again", event=False)
             self._goto("insert", t)
             return "dark used again"
+        if action == "scale_dark":
+            src = self._scalable_dark(t)
+            if src is None:
+                raise PlanError("no dark measured at another bias in the last hour to scale")
+            A = src["A"] * sp.bias_kV / src["bias"]
+            self.dark = {"A": A, "sd": src.get("sd"), "t": t, "bias": sp.bias_kV,
+                         "how": f"scaled from {fmt_A(src['A'])} at {fmt_kV(src['bias'])} (ohmic)"}
+            self._note(f"dark {fmt_A(A)}, scaled from {fmt_A(src['A'])} at {fmt_kV(src['bias'])} "
+                       f"(measured {hhmm(src['t'])}; the leakage taken as ohmic)", event=False)
+            self._goto("insert", t)
+            return "dark scaled"
         if action == "zero_dark":
             self.dark = {"A": 0.0, "sd": None, "t": t, "bias": sp.bias_kV, "how": "none subtracted (operator)"}
             self._note("no dark subtracted (the operator's choice)", severity="WARNING")
             self._goto("insert", t)
             return "no dark subtracted"
         self._bad(action)
+
+    def _scalable_dark(self, t):
+        """The latest dark measured at another bias of the same sign, within the hour (to scale: the leakage is
+        ohmic to a few percent below about 20 kV, Josh's bench; above, it settles a few percent lower)."""
+        sp = self.spot
+        for d in reversed(self.darks):
+            if d["bias"] * sp.bias_kV > 0 and abs(d["bias"] - sp.bias_kV) >= 0.005 and t - d["t"] < DARK_REUSE_S \
+                    and d.get("how") == "measured":
+                return d
+        return None
 
     def _reusable_dark(self, t):
         sp = self.spot
@@ -1300,9 +1393,12 @@ class PlanRunner:
             button("back", "Back")
         elif step == "peak":
             v["title"] = f"{head}: beam on the peak"
-            v["hero"] = p.species or "the beam"
+            species = sp.species or p.species
+            v["hero"] = species or "the beam"
             v["text"] = (f"With the stage retracted, put the beam on the Faraday cup, run a mass scan and set the "
-                         f"magnet to the {p.species or 'beam'}'s peak.")
+                         f"magnet to the {species or 'beam'}'s peak." +
+                         (" (This spot's beam differs from the plan's: change the source's target if need be.)"
+                          if sp.species and sp.species != p.species else ""))
             cup_value(False)
             button("on_peak", "Magnet on the peak", "primary")
             button("back", "Back")
@@ -1335,6 +1431,12 @@ class PlanRunner:
                        "primary" if (self.beam_parked or I_park is None) else None)
                 if last is not None:
                     button("use_dark", f"Use {fmt_A(last['A'])} ({hhmm(last['t'])})")
+                src = self._scalable_dark(t)
+                if src is not None and last is None:
+                    button("scale_dark", f"Scale {fmt_A(src['A'] * sp.bias_kV / src['bias'])} from "
+                                         f"{fmt_kV(src['bias'])}",
+                           tip="Take the leakage as ohmic: the dark measured at the other bias, scaled by the biases "
+                               "(it overshoots for a minute or two after a change)")
                 button("zero_dark", "Use none",
                        tip="Count without subtracting a dark current (it goes in the record)")
                 button("back", "Back")
@@ -1504,7 +1606,7 @@ class PlanRunner:
                 spots.append({"name": s.name, "distance_mm": s.distance_mm, "caliper_mm": cal, "bias_kV": s.bias_kV,
                               "energy_keV": p.energy_keV(s), "spot_mm": p.spot_mm(s), "model_m": p.model_m(s),
                               "footprint_mm": p.footprint_mm(s), "count_m": p.count_m(s), "target_cm2": s.target_cm2,
-                              "status": s.status, "passes": s.passes, "notes": s.notes,
+                              "status": s.status, "passes": s.passes, "notes": s.notes, "species": s.species,
                               "fluence_cm2": s.result.get("fluence_cm2"),
                               "closing_check_pct": s.result.get("closing_check_pct"),
                               "k": s.result.get("k") or [], "record_id": s.record_id})
@@ -1524,7 +1626,8 @@ class PlanRunner:
             "peak_sp": self.peak.get("sp") if self.peak else None, "peak_rb": self.peak.get("rb") if self.peak else None,
             "park_A": self.park_current(), "magnet_rb": self.mag.get("rb") if self.mag else None,
             "area_basis": p.area_basis if p else "",
-            "sample": {"w_mm": p.sample_w_mm, "h_mm": p.sample_h_mm, "beam_x_mm": p.beam_x_mm} if p else None,
+            "sample": {"w_mm": p.sample_w_mm, "h_mm": p.sample_h_mm, "beam_x_mm": p.beam_x_mm,
+                       "reach_mm": p.reach_mm} if p else None,
             "beam_at_mm": self.beam_at_mm(),
             "rb_gain": self.cal["k"] if (self.cal and sp is not None and sp.biased) else None,
             "rb_beam": self.beam_now(t) if self.step in ("dose", "target") else None,

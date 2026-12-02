@@ -333,13 +333,11 @@ def test_a_restart_during_a_dose_comes_back_paused_and_asks(tmp_path):
     assert runner2.step == "dose" and rec2.s.state == "running" and "restarted" in runner2.prompt
 
 
-def test_the_plan_cannot_be_changed_while_running_and_keeps_its_progress(tmp_path):
+def test_the_plan_keeps_its_progress_through_changes(tmp_path):
     world, rec, runner, events = make(tmp_path, plan(spots=[
         {"name": "A", "distance_mm": 9.0, "bias_kV": 0.0, "target_cm2": 1e14},
         {"name": "B", "distance_mm": 6.0, "bias_kV": 0.0, "target_cm2": 1e14}]))
     runner.act("start")
-    with pytest.raises(PlanError, match="running"):
-        runner.set_plan(plan())
     press(runner, "retracted")
     press(runner, "skip_spot")
     assert runner.plan.spots[0].status == "skipped" and runner.spot.name == "B"
@@ -356,6 +354,70 @@ def test_the_plan_cannot_be_changed_while_running_and_keeps_its_progress(tmp_pat
         runner.act("stage", "inserted")
 
 
+def test_the_schedule_changed_while_it_runs(tmp_path):
+    """Spots still to do changed, added, taken out and reordered while a spot's dose counts; that spot's target
+    raised on the fly (its dose takes it at once); its place can't change, nor can it be taken out."""
+    world, rec, runner, events = make(tmp_path, plan(spots=[
+        {"name": "A", "distance_mm": 9.0, "bias_kV": 0.0, "target_cm2": 1e16},
+        {"name": "B", "distance_mm": 6.0, "bias_kV": 0.0, "target_cm2": 1e16},
+        {"name": "C", "distance_mm": 3.0, "bias_kV": 0.0, "target_cm2": 1e16}]))
+    runner.act("start")
+    to_insert(world, rec, runner)
+    run(world, rec, runner, 5.0)
+    press(runner, "inserted")
+    run(world, rec, runner, 10.0)
+    assert runner.step == "dose" and runner.spot.name == "A"
+    d = runner.plan.definition()
+    d["spots"] = [dict(d["spots"][0], target_cm2=3e16, notes="longer"),             # A: a higher target
+                  {"name": "A2", "distance_mm": 7.5, "bias_kV": 0.0, "target_cm2": 1e16},   # added
+                  dict(d["spots"][2], target_cm2=2e16)]                           # C changed; B taken out
+    with pytest.raises(PlanError, match="resetting"):
+        runner.set_plan(dict(d, reset_progress=True))
+    runner.set_plan(d)
+    assert [s.name for s in runner.plan.spots] == ["A", "A2", "C"] and runner.spot.name == "A"
+    assert rec.s.spec["target_cm2"] == 3e16 and runner.plan.spots[0].status == "active"
+    assert runner.plan.spots[runner.stage_at].name == "A"
+    assert any("changed while running: added A2; taken out B; changed A, C" in e[1] for e in events)
+    moved = runner.plan.definition()
+    moved["spots"][0]["distance_mm"] = 8.0
+    with pytest.raises(PlanError, match="under way"):
+        runner.set_plan(moved)
+    gone = runner.plan.definition()
+    gone["spots"] = gone["spots"][1:]
+    with pytest.raises(PlanError, match="taken out"):
+        runner.set_plan(gone)
+    assert run(world, rec, runner, 900.0, until=lambda: runner.step == "target")
+    assert rec.snapshot(world.t)["dose.fluence_cm2"] >= 3e16
+    press(runner, "parked")
+    assert runner.spot.name == "A2"
+
+
+def test_phases_at_one_place_a_spot_of_its_own_beam_and_a_scaled_dark(tmp_path):
+    from src.core.dose_plan import plan_warnings
+    p, warnings = check_plan(plan(spots=[
+        {"name": "D.1", "distance_mm": 9.0, "bias_kV": 30.0, "target_cm2": 1e16},
+        {"name": "D.2", "distance_mm": 9.0, "bias_kV": 0.0, "target_cm2": 1e16},
+        {"name": "Std C", "distance_mm": 4.0, "bias_kV": 0.0, "target_cm2": 1e15, "species": "12C-", "mass_amu": 12}]))
+    assert not any("apart" in w for w in plan_warnings(p))          # (D.1 and D.2: one place, two phases)
+    assert p.spec(p.spots[2])["species"] == "12C-" and p.spec(p.spots[0])["species"] == "28Si-"
+    world, rec, runner, events = make(tmp_path, plan(spots=[
+        {"name": "R.1", "distance_mm": 9.0, "bias_kV": 30.0, "target_cm2": 1e15},
+        {"name": "R.2", "distance_mm": 9.0, "bias_kV": 15.0, "target_cm2": 1e15}]))
+    runner.act("start")
+    to_insert(world, rec, runner)
+    run(world, rec, runner, 5.0)
+    press(runner, "inserted")
+    assert run(world, rec, runner, 200.0, until=lambda: runner.step == "target")
+    press(runner, "retracting")
+    press(runner, "retracted")
+    assert run(world, rec, runner, 10.0, until=lambda: runner.spot.name == "R.2")
+    assert runner.plan.spots[1].passes == 0                          # (the same place: not swept)
+    press(runner, "bias_set")
+    run(world, rec, runner, 2.0)
+    press(runner, "on_peak")
+    assert runner.step == "dark" and "scale_dark" in buttons(runner)
+    press(runner, "scale_dark")
+    assert runner.dark["A"] == pytest.approx(12e-9, rel=0.01) and "ohmic" in runner.dark["how"]
 def test_parking_the_beam_while_the_stage_moves(tmp_path):
     """Parked at 27.5 amu for the dark and for every move: nothing swept across the spots below, k measured only
     once the magnet is back on the peak, and the count right."""
@@ -457,3 +519,55 @@ def test_a_steady_cup_reading_is_one_not_moving_not_one_without_noise(tmp_path):
         runner.on_cup(t0 + 5 + 0.1 * k, 200e-9 * (1 - 0.02 * 0.1 * k) * (1 + rng.gauss(0, 0.01)))
     assert runner.cup_steady(t0 + 9.9) is None
     assert runner.cup_steady(t0 + 9.9, since=t0 + 8.0) is None        # (not 4 s since the step began)
+
+
+def test_the_stage_reach_and_the_biased_edge_are_warned_of():
+    from src.core.dose_plan import BIAS_EDGE_MM
+    _, warnings = check_plan(plan(reach_mm=10.0, sample_h_mm=20.0, spots=[
+        {"name": "Hi", "distance_mm": 12.0, "bias_kV": 0.0, "target_cm2": 1e15},
+        {"name": "Mid", "distance_mm": 8.0, "bias_kV": 30.0, "target_cm2": 1e15},
+        {"name": "Low", "distance_mm": 3.0, "bias_kV": 30.0, "target_cm2": 1e15},
+        {"name": "Earthed", "distance_mm": 1.5, "bias_kV": 0.0, "target_cm2": 1e15}]))
+    text = " | ".join(warnings)
+    assert "spot Hi is 12.00 mm up the sample, beyond the 10 mm the stage reaches" in text
+    assert "spot Low is biased and 3.00 mm from the bottom edge" in text and BIAS_EDGE_MM == 5.0
+    assert "Mid is biased" not in text and "Earthed is biased" not in text
+    p, _ = check_plan(plan(reach_mm=None))
+    assert p.reach_mm is None
+    with pytest.raises(PlanError, match="reaches"):
+        check_plan(plan(reach_mm=0.1))
+
+
+def test_the_plans_that_come_with_the_software():
+    """config/spot_plans: the single-position coupon (two over-polish lengths) and the SIMS standards, each usable
+    as it stands: within the stage's reach, highest first, biased spots clear of the bottom edge, phases of a spot
+    at one place."""
+    import json
+    import os
+
+    from src.core.dose_plan import BIAS_EDGE_MM
+    from src.core.paths import CONFIG_DIR
+    folder = os.path.join(CONFIG_DIR, "spot_plans")
+    names = sorted(n for n in os.listdir(folder) if n.endswith(".json"))
+    assert names == ["coupon_full_overpolish.json", "coupon_short_overpolish.json", "sims_standards.json"]
+    plans = {}
+    for n in names:
+        with open(os.path.join(folder, n)) as f:
+            p, warnings = check_plan(json.load(f))
+        assert warnings == ["no edge reference yet: the plan starts by finding it"], (n, warnings)
+        d = [s.distance_mm for s in p.spots]
+        assert d == sorted(d, reverse=True) and max(d) <= p.reach_mm <= p.sample_h_mm
+        assert all(s.distance_mm >= BIAS_EDGE_MM for s in p.spots if s.biased)
+        plans[n] = p
+    full, short = plans["coupon_full_overpolish.json"], plans["coupon_short_overpolish.json"]
+    places = [s.name.split(".")[0] for s in short.spots]
+    assert list(dict.fromkeys(places)) == ["D", "S075", "P075", "R15", "R15+O", "A58", "A45", "R075", "F", "S075r"]
+    assert short.park_amu == 27.5 and short.area_basis == "model"
+    assert {s.name: s.target_cm2 for s in full.spots}["R15+O.5"] == pytest.approx(0.17 * 1.5e18 + 2.25e18)
+    assert {s.name: s.target_cm2 for s in short.spots}["R15+O.5"] == pytest.approx(0.17 * 1.5e18 + 1.5e18)
+    one = {s.name.split(".")[0]: {x.distance_mm for x in short.spots if x.name.split(".")[0] == s.name.split(".")[0]}
+           for s in short.spots}
+    assert all(len(v) == 1 for v in one.values())       # (each spot's phases at one place)
+    std = plans["sims_standards.json"]
+    assert std.park_amu is None and all(s.species and s.mass_amu for s in std.spots)
+    assert max(s.distance_mm for s in std.spots) < min(s.distance_mm for s in short.spots)   # (below the coupon)

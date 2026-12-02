@@ -1,0 +1,65 @@
+{
+ "name": "SIMS standards 2026-12",
+ "species": "",
+ "mass_amu": 12.0,
+ "atoms_per_ion": 1,
+ "charge_per_ion": 1,
+ "aperture_mm": 1.4,
+ "shape": "round",
+ "beam_energy_keV": 28.0,
+ "area_basis": "model",
+ "edge_caliper_mm": null,
+ "caliper_inwards": 1,
+ "park_amu": null,
+ "mass_offset_A": 0.223,
+ "drift_pct": 10.0,
+ "recal_min": 20.0,
+ "closing_check": true,
+ "dark_s": 30.0,
+ "sample_w_mm": 10.0,
+ "sample_h_mm": 60.0,
+ "beam_x_mm": null,
+ "reach_mm": 40.0,
+ "spots": [
+  {
+   "name": "Std C",
+   "distance_mm": 8.75,
+   "bias_kV": 0.0,
+   "target_cm2": 1000000000000000.0,
+   "spot_mm": null,
+   "species": "12C-",
+   "mass_amu": 12.0,
+   "notes": "ToF-SIMS standard: 12C- at 28 keV, a weak beam (about 10 nA)"
+  },
+  {
+   "name": "Std O",
+   "distance_mm": 6.5,
+   "bias_kV": 0.0,
+   "target_cm2": 1000000000000000.0,
+   "spot_mm": null,
+   "species": "16O-",
+   "mass_amu": 16.0,
+   "notes": "ToF-SIMS standard: 16O- at 28 keV, a weak beam (about 10 nA)"
+  },
+  {
+   "name": "Std N",
+   "distance_mm": 4.25,
+   "bias_kV": 0.0,
+   "target_cm2": 1000000000000000.0,
+   "spot_mm": null,
+   "species": "12C14N-",
+   "mass_amu": 26.0,
+   "notes": "ToF-SIMS standard: 12C14N- at 28 keV, a weak beam (about 10 nA)"
+  },
+  {
+   "name": "Std Cu",
+   "distance_mm": 2.0,
+   "bias_kV": 0.0,
+   "target_cm2": 500000000000000.0,
+   "spot_mm": null,
+   "species": "63Cu-",
+   "mass_amu": 63.0,
+   "notes": "ToF-SIMS standard: 63Cu- at 28 keV, a weak beam (about 10 nA)"
+  }
+ ]
+}

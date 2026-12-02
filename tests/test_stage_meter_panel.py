@@ -293,7 +293,8 @@ def test_the_plan_section_shows_the_step_and_its_presses_move_the_magnet(app, tm
     sec._press(insert)
     assert len(refused.sent) == 1                       # (refused: the magnet isn't moved)
     view = sec.drawing.view
-    assert view["sample"] == {"w_mm": 8.0, "h_mm": 11.0, "beam_x_mm": None} and view["parking"]
+    assert view["sample"] == {"w_mm": 8.0, "h_mm": 11.0, "beam_x_mm": None, "reach_mm": None} and view["parking"]
+    assert sec.btn_edit.isEnabled() and "while the plan runs" in sec.btn_edit.toolTip()    # (changed on the fly)
     assert view["spots"][0]["status"] == "active" and view["stage"] == "retracted"
     w.close()
 
@@ -335,3 +336,43 @@ def test_the_drawing_the_editor_and_the_resistor_dialog(app, tmp_path, monkeypat
     assert "Full scale 2 µA, in steps of 1 nA (5.09 × the current range now)" in rd.lbl.text()
     rd.save()
     assert sent == [(f"{METER}.cmd_resistor", 100e3)]
+
+
+def test_the_editor_with_the_coupon_each_spots_beam_a_shift_and_a_running_plan(app, monkeypatch):
+    """The coupon that comes with the software in the editor: each spot's own beam kept, the phases of a spot drawn
+    as one, Shift... moving only the spots still to do, and while the plan runs the progress can't be reset."""
+    import json
+    import os
+
+    from PyQt6.QtGui import QImage, QPainter
+    from PyQt6.QtWidgets import QInputDialog
+
+    from src.core.dose_plan import check_plan
+    from src.gui.control.widgets import stage_plan_ui as ui
+    with open(os.path.join(ui.SHIPPED_PLANS_DIR, "sims_standards.json")) as f:
+        std = json.load(f)
+    dlg = ui.PlanDialog(None, std)
+    p, _ = check_plan(dlg.plan())
+    assert [(s.species, s.mass_amu) for s in p.spots] == [("12C-", 12.0), ("16O-", 16.0), ("12C14N-", 26.0),
+                                                          ("63Cu-", 63.0)]
+    assert dlg.COLS[6:8] == ["Beam", "amu"] and dlg.tbl.item(3, 6).text() == "63Cu-"
+    assert dlg.preview.view["sample"]["reach_mm"] == 40.0 and dlg.sp_reach.value() == 40.0
+
+    with open(os.path.join(ui.SHIPPED_PLANS_DIR, "coupon_short_overpolish.json")) as f:
+        coupon = json.load(f)
+    progress = [{"name": "D.1", "status": "done"}, {"name": "D.2", "status": "active"}]
+    dlg = ui.PlanDialog(None, coupon, progress, running=True)
+    assert not dlg.cb_reset.isEnabled() and dlg.running
+    assert dlg.tbl.item(1, dlg.FIRST_WORKED + 3).text() == "under way"
+    monkeypatch.setattr(QInputDialog, "getDouble", staticmethod(lambda *a, **k: (-1.5, True)))
+    dlg.shift()
+    d = {s["name"]: float(s["distance_mm"]) for s in dlg.plan()["spots"]}
+    assert d["D.1"] == d["D.2"] == 38.0 and d["S075"] == 33.5 and d["S075r"] == 9.5   # (done and under way stay)
+    places = ui.SampleView._places(dlg.preview.view["spots"])
+    assert len(places) == 10 and places[0]["name"] == "D (2 phases, 1 done)" and places[0]["status"] == "active"
+    assert places[3]["name"] == "R15 (5 phases)" and places[3]["phase_names"][0] == "R15.1"
+    drawing = ui.SampleView(min_height=200)
+    drawing.resize(380, 560)
+    drawing.set_view(dict(dlg.preview.view, spot="D.2", beam_at_mm=38.0, stage="inserted"))
+    img = QImage(380, 560, QImage.Format.Format_ARGB32)
+    drawing.render(QPainter(img))                       # (the reach shaded, the phases drawn as one)

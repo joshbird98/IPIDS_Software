@@ -137,12 +137,14 @@ The **Spot plan** group draws the sample to scale (its size is set in the plan),
 | red, crossed | aborted |
 | grey, struck through | skipped |
 | `(n× swept)` | the beam crossed it n times as the stage moved with the beam on |
+| `D (2 phases, 1 done)` | the phases of one spot, at one place, drawn as one: under way while any phase is, done when all are, with their fluences added |
+| hatched above a dashed line | beyond the stage's reach (the plan's **Stage reaches**) |
 
 The red cross is where the beam meets the sample now, as far as your presses tell: at the spot the stage was put at, at the edge while finding it, or below the sample (the beam on the cup) with the stage retracted; grey when the beam is parked. On a plan that moves with the beam on, the shaded stretch from the edge to the spot is what the beam sweeps on the way in and out. **Bigger view...** opens the drawing in a window of its own, as big as you like. The plan editor shows the same drawing of the plan as you edit it.
 
 ### Making a plan
 
-**Plan...** opens the editor (it can't be opened while the plan runs).
+**Plan...** opens the editor, also while the plan runs (see [Changing the plan while it runs](#changing-the-plan-while-it-runs)).
 
 | Field | What it is |
 |---|---|
@@ -158,9 +160,38 @@ The red cross is where the beam meets the sample now, as far as your presses tel
 | **Closing check** | Read the cup once more after each spot. |
 | **Dark averaged over** | The dark measurement's length (30 s). |
 | **Sample (W × H)**, **Beam crosses at** | The sample's width and height (from its bottom edge, the edge reference), and where the beam crosses it from its left edge (the middle by default), for the drawing and for the warning when a spot would reach past its top. |
-| The spots | Each spot's name, its centre's distance from the edge (**Edge→**, into the sample), its bias, its target, its diameter if measured, notes. The caliper reading, the energy on the sample and the model's spot size are worked out beside them. Highest first. |
+| **Stage reaches** | How far up the sample, from its bottom edge, the stage can bring the beam (**not known** by default). Spots beyond it are warned of, and the drawing hatches the rest of the sample. |
+| The spots | Each spot's name, its centre's distance from the edge (**Edge→**, into the sample), its bias, its target, its diameter if measured, notes, and its own **Beam** and **amu** if not the plan's (see [Phases and beams](#phases-at-one-place-and-spots-of-their-own-beam)). The caliper reading, the energy on the sample, the model's spot size and the spot's progress are worked out beside them. Highest first. |
 
-**Fill...** puts a column of spots down the sample: the first spot's distance, the spacing, how many, the bias, the first target and a factor between targets (1 for all the same, 2 for a ladder of doublings). **Load...** and **Save as...** keep plans in `data/fluence/plans/`. The editor shows the plan's warnings as you type (spots out of order, spots closer than 0.5 mm edge to edge, a spot within its radius of the edge or reaching past the sample's top), with the drawing of the plan beside the spots. **Send to the service** sets the plan; the progress of spots of the same name is kept, unless **Reset the progress** is ticked. **Start plan** begins at the first spot still to do.
+**Fill...** puts a column of spots down the sample: the first spot's distance, the spacing, how many, the bias, the first target and a factor between targets (1 for all the same, 2 for a ladder of doublings). **Shift...** moves every spot still to do up (or down, negative) the sample by the same distance: for a stage that reaches less far, or further, than the plan assumed. **Load...** and **Save as...** keep plans in `data/fluence/plans/`; **Load...** opens [the plans that come with the software](#the-plans-that-come-with-the-software) in `config/spot_plans/` until you have saved one of your own. The editor shows the plan's warnings as you type (spots out of order, spots closer than 0.5 mm edge to edge, a spot within its radius of the edge or reaching past the sample's top, a spot beyond the stage's reach, a biased spot within 5 mm of the bottom edge, where the field at the stage's edge distorts it), with the drawing of the plan beside the spots. **Send to the service** sets the plan; the progress of spots of the same name is kept, unless **Reset the progress** is ticked. **Start plan** begins at the first spot still to do.
+
+### Phases at one place and spots of their own beam
+
+A spot whose fluence goes in at more than one energy (a 58 keV main stage then a 28 keV polish, or a ramp down through the biases) is several rows at the same distance, one per phase, in the order they go in: `D.1` at +30 kV then `D.2` at 0 V, say. Each phase is a spot of its own to the plan (its own dark, k, record and closing check, the stage retracted between them to read the cup at the new bias), but phases at one place aren't counted as swept by one another, the spacing warning leaves them alone, and the drawing shows them as one spot.
+
+A spot can have its own **Beam** (a SIMS standard of 12C- on a silicon plan, say): it goes in the spot's record, and the **Beam on the peak** step names it. Its **amu** is that beam's mass, for the park current. Parking at 27.5 amu suits a 28Si- plan only: a plan of other beams leaves parking off unless the park mass is clear of every one of them.
+
+On a phase at a new bias with no dark measured there, the dark step offers **Scale the dark from ... (ohmic)**: the last dark measured at another bias of the same sign within the hour, scaled by the ratio of the biases (24 nA at +30 kV gives 12 nA at +15 kV). It assumes the leakage is ohmic, which saves a dark per ramp step; measure it when there is time, since the leakage settles for minutes after a change of bias.
+
+### Changing the plan while it runs
+
+**Plan...** works while the plan runs. Change the spots still to do (their place, bias, target, size, beam), add spots, take them out or reorder them, and **Send to the service**. The spot under way can change its target and notes: a dose already counting takes the new target at once. Its place, bias, size and beam can't change once its dose has begun (skip it and add it again changed), nor can it be taken out (skip or abort it first). Spots done keep their results, and **Reset the progress** waits until the plan is stopped. Each change is in the event log: `Spot plan '<plan>' changed while running: added ...; taken out ...; changed ...; reordered`.
+
+Typical uses: measuring the spot sizes after the first spots and typing the measured diameters into **Ø given** for the spots still to do, so their fluence is counted on the spot as it really is; stopping early by taking out the spots there is no time for; or adding a spot to repeat one that went wrong.
+
+### The plans that come with the software
+
+`config/spot_plans/` has the plans made for the enriched-silicon coupon of December 2026 on a 60 mm piece, the stage reaching 40 mm up it:
+
+| File | What it is |
+|---|---|
+| `coupon_short_overpolish.json` | The single-position coupon: ten spots, 23 rows, from 38 mm down to 11 mm at 3 mm spacing, highest (and most important) first, so the run can stop after any spot. Over-polish 1.5 × 10¹⁸ cm⁻². |
+| `coupon_full_overpolish.json` | The same with the full over-polish, 2.25 × 10¹⁸ cm⁻². |
+| `sims_standards.json` | The ToF-SIMS standards (12C-, 16O-, 12C14N-, 63Cu-, 28 keV, unbiased), each its own beam, from 8.75 mm down to 2 mm: below the coupon, done after it once the source has the right cathode. No parking. |
+
+The coupon's spots, in order: **D** (the polish: 58 keV then 28 keV at one place), **S075** (D's 58 keV alone, the biased spot size), **P075** (D's 28 keV alone, the unbiased spot size), **R15** (a stepped ramp from 58 to 28 keV), **R15+O** (R15 then over-polished: the sign of the change tells the physics apart), **A58** and **A45** (1.5 × 10¹⁸ at one energy; A45 gives the spot size at +17 kV), **R075** (a ramp alone, half R15's charge), **F** (a lighter main stage and polish), **S075r** (S075 again, the scatter). Each spot's notes say what it is for. They count fluence on the lens model's spot, with the per-aperture count logged as always. Once S075 and P075 (and A45) are measured, type their diameters into **Ø given** for the spots still to do.
+
+The spots' distances assume the stage brings the beam at most 40 mm up the piece from its bottom edge. If it reaches elsewhere, **Shift...** moves them all.
 
 ### Running it
 
@@ -291,6 +322,7 @@ then restart `service_stage_meter` in **Service Manager**. Installing it while t
 | `data/fluence/active_dose.json` | The dose running, saved every 2 s, for a restart. |
 | `data/stage_meter/dose_plan.json` | The spot plan, its progress and its step, for a restart. |
 | `data/fluence/plans/` | Plans saved from the editor (**Save as...**). |
+| `config/spot_plans/` | The plans that come with the software (the December 2026 coupon and its SIMS standards). |
 
 The logger records `ion_beam.endstation.stage_meter.rb_current`, `rb_display`, `stat_valid`, `stat_overrange`, `stat_no_camera`, `rb_read_rate`, and the dose's `ion_beam.endstation.dose.rb_charge`, `rb_fluence`, `rb_progress`, `rb_rate`, `rb_dark_current` and its flags, with the rest of the telemetry: the data viewer plots them. In the simulator, `data_sim/` instead of `data/`.
 
