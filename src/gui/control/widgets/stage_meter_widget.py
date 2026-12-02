@@ -843,8 +843,11 @@ class StageMeterWidget(QWidget):
             self.lbl_warn.setText("")
             return
         spot = d.get(f"{DOSE}.spot") or "spot"
-        label = {"running": "Recording" if d.get(f"{DOSE}.stat_counting") else "Recording (meter not read: "
-                 "not counting)", "paused": "Paused", "pausing": "Pausing (the meter catching up) ...",
+        timed = bool(d.get(f"{DOSE}.stat_timed"))
+        label = {"running": "Recording by time (the cup's current)" if timed else
+                 "Recording" if d.get(f"{DOSE}.stat_counting") else "Recording (meter not read: not counting)",
+                 "paused": "Paused (the clock stopped)" if timed else "Paused",
+                 "pausing": "Pausing (the meter catching up) ...",
                  "stopping": "Finishing (the meter catching up) ..."}.get(state, state)
         self.lbl_state.setText(f"{label}: {spot}")
         set_ink(self.lbl_state, "ok" if state == "running" and d.get(f"{DOSE}.stat_counting") else "warn")
@@ -865,7 +868,8 @@ class StageMeterWidget(QWidget):
             set_tone(self.chip_target, "fault" if self._flash else "warn")
         eta, rate = d.get(f"{DOSE}.rb_eta"), d.get(f"{DOSE}.rb_rate")
         self.lbl_eta.setText(("" if reached or eta is None else f"time to target {format_duration(eta)}") +
-                             (f"   at {format_current(rate)}" if rate is not None else ""))
+                             (f"   at {format_current(rate)}" if rate is not None else "") +
+                             (" (the cup's, read before)" if timed and rate is not None else ""))
         charge = d.get(f"{DOSE}.rb_charge")
         self.lbl_charge.setText(f"{charge * 1e6:.4f} µC" if charge is not None else "")
         self.lbl_times.setText(f"elapsed {format_duration(d.get(f'{DOSE}.rb_elapsed'))} · beam counted "

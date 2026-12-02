@@ -258,7 +258,8 @@ def plan_runner(tmp_path):
     press(runner, "measure_dark")
     assert run(world, rec, runner, 10.0, until=lambda: runner.step == "insert")
     press(runner, "unpark", world=world)
-    run(world, rec, runner, 5.0)
+    run(world, rec, runner, 6.0)
+    assert runner.cup_ref is not None
     press(runner, "park", world=world)
     run(world, rec, runner, 1.0)
     return runner, world
@@ -363,7 +364,7 @@ def test_the_editor_with_the_coupon_each_spots_beam_a_shift_and_a_running_plan(a
     progress = [{"name": "D.1", "status": "done"}, {"name": "D.2", "status": "active"}]
     dlg = ui.PlanDialog(None, coupon, progress, running=True)
     assert not dlg.cb_reset.isEnabled() and dlg.running
-    assert dlg.tbl.item(1, dlg.FIRST_WORKED + 3).text() == "under way"
+    assert dlg.tbl.item(1, dlg.COLS.index("Status")).text() == "under way"
     monkeypatch.setattr(QInputDialog, "getDouble", staticmethod(lambda *a, **k: (-1.5, True)))
     dlg.shift()
     d = {s["name"]: float(s["distance_mm"]) for s in dlg.plan()["spots"]}
@@ -396,3 +397,58 @@ def test_the_editor_with_the_coupon_each_spots_beam_a_shift_and_a_running_plan(a
     spread = ui.SampleView._spread([100, 104, 108, 112, 300], 15, 8, 320)
     assert all(b - a >= 15 - 1e-9 for a, b in zip(spread, spread[1:])) and spread[-1] == 300
     assert spread[0] == pytest.approx(106 - 1.5 * 15)  # (a crowd centred on where its labels want to be)
+
+
+def test_a_plan_counted_by_time_in_the_panel_and_the_editor(app, tmp_path, monkeypatch):
+    """The step card's countdown and its bar, each spot's time (what is left, what the next ones take at their
+    beams' currents), the beam time still to do; the sapphire plan in the editor: its beams, atoms per ion, energies
+    and expected currents, each spot's time worked out, and all of it sent back as it came."""
+    import json
+    import os
+
+    from PyQt6.QtCore import QSettings
+
+    from src.core.dose_plan import check_plan
+    from src.gui.control.widgets import stage_meter_widget as smw
+    from src.gui.control.widgets import stage_plan_ui as ui
+    from tests.test_dose_plan import SapphireWorld, Service, make, run_with, timed_plan, timed_to_dose
+    monkeypatch.setattr(smw, "read_log", lambda n=10: [])
+    world = SapphireWorld()
+    world, rec, runner, _ = make(tmp_path, timed_plan(), world)
+    timed_to_dose(world, rec, runner)
+    run_with(Service(world, runner), world, rec, runner, 30.0)
+    w = smw.StageMeterWidget(TicketCommands(), settings=QSettings(str(tmp_path / "hmi.ini"),
+                                                                    QSettings.Format.IniFormat), pictures=False)
+    w.resize(700, 1900)
+    w.show()
+    d = reading(**{f"{PLAN_TAGS}.{k}": v for k, v in runner.snapshot(world.t).items()})
+    d.update({f"{DOSE}.stat_active": 1.0, f"{DOSE}.state": "running", f"{DOSE}.stat_timed": 1.0,
+              f"{DOSE}.rb_rate": 1.02e-9, f"{DOSE}.rb_eta": 45.0, f"{DOSE}.spot": "S1"})
+    w.update_telemetry(d)
+    app.processEvents()
+    sec = w.plan_section
+    assert "counted by time" in sec.lbl_title.text() and "left" in sec.lbl_hero.text()
+    assert sec.bar.isVisible() and "left of" in sec.bar.format() and 300 < sec.bar.value() < 500
+    assert sec.tbl.item(0, 7).text().endswith("left") and sec.tbl.item(1, 7).text() == "~15 min"
+    assert "the plan's guess" in sec.tbl.item(1, 7).toolTip()
+    assert "Beam time still to do: ≈" in sec.lbl_notes.text()
+    assert w.lbl_state.text().startswith("Recording by time") and "the cup's" in w.lbl_eta.text()
+    labels = [sec.button_grid.itemAt(k).widget().text() for k in range(sec.button_grid.count())]
+    assert "Measure the cup again" in labels
+    w.close()
+
+    with open(os.path.join(ui.SHIPPED_PLANS_DIR, "sapphire_cr_timed.json")) as f:
+        sapphire = json.load(f)
+    dlg = ui.PlanDialog(None, sapphire)
+    assert dlg.cb_count.currentData() == "time"
+    col = dlg.COLS.index
+    row = {dlg.tbl.item(r, 0).text(): r for r in range(dlg.tbl.rowCount())}
+    assert dlg.tbl.item(row["S1"], col("Atoms")).text() == "2" and dlg.tbl.item(row["S1"], col("Beam")).text() == "52Cr2-"
+    assert dlg.tbl.item(row["S2"], col("keV at 0 V")).text() == "18.3"
+    assert dlg.tbl.item(row["S2"], col("keV")).text() == "18.3"
+    assert dlg.tbl.item(row["S1"], col("Time")).text() == "2 h 37 min"
+    assert dlg.tbl.item(row["S7ref"], col("Time")).text() == "13 min" and dlg.tbl.item(row["S4"], col("Time")).text() == ""
+    assert "≈ 6 h 26 min + 5 with none expected" in dlg.lbl_time.text()   # (the O- spots, CrO2-, CrO3-)
+    sent, _ = check_plan(dlg.plan())
+    came, _ = check_plan(sapphire)
+    assert sent.definition() == came.definition()

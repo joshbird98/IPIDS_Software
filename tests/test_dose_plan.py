@@ -448,7 +448,9 @@ def test_parking_the_beam_while_the_stage_moves(tmp_path):
     assert run(world, rec, runner, 10.0, until=lambda: runner.step == "insert")
     assert "unpark" in buttons(runner) and "park" not in buttons(runner)
     press(runner, "unpark", world=world)
-    run(world, rec, runner, 5.0)
+    run(world, rec, runner, 4.5)
+    assert runner.cup_ref is None               # (its 4 s count from the magnet's arrival back on the peak)
+    run(world, rec, runner, 1.5)
     assert runner.cup_ref["I"] == pytest.approx(200e-9, rel=0.01)
     press(runner, "park", world=world)          # before moving in
     run(world, rec, runner, 2.0)
@@ -488,7 +490,7 @@ def test_the_magnet_not_back_on_the_peak_holds_k_and_says_so(tmp_path):
     press(runner, "measure_dark")
     assert run(world, rec, runner, 10.0, until=lambda: runner.step == "insert")
     press(runner, "unpark", world=world)
-    run(world, rec, runner, 5.0)
+    run(world, rec, runner, 6.0)
     press(runner, "park", world=world)
     run(world, rec, runner, 2.0)
     press(runner, "inserted")                   # (the magnet command lost: it stays parked)
@@ -527,6 +529,206 @@ def test_a_steady_cup_reading_is_one_not_moving_not_one_without_noise(tmp_path):
     assert runner.cup_steady(t0 + 9.9, since=t0 + 8.0) is None        # (not 4 s since the step began)
 
 
+class SapphireWorld(MagnetWorld):
+    """An insulating sample (no current reaches the stage) and a weak beam, read only on the cup; a quick magnet."""
+
+    def __init__(self, **kw):
+        kw.setdefault("beam", 1.0e-9)
+        super().__init__(**kw)
+
+    def stage_current(self, runner):
+        return 0.0
+
+    def step_magnet(self, runner, dt):
+        self.rb += max(-50 * dt, min(50 * dt, self.sp - self.rb))
+        runner.on_magnet(self.t, self.sp, round(self.rb, 3))
+
+
+def timed_plan(**kw):
+    d = plan(count_by="time", species="52Cr-", mass_amu=52.0, park_amu=27.5, edge_caliper_mm=60.0,
+             caliper_inwards=-1, sample_h_mm=40.0,
+             spots=[{"name": "S1", "distance_mm": 30.0, "bias_kV": 0.0, "target_cm2": 3e13, "expected_nA": 0.9},
+                    {"name": "S2", "distance_mm": 27.0, "bias_kV": 0.0, "target_cm2": 3e13, "species": "52Cr2-",
+                     "mass_amu": 104.0, "atoms_per_ion": 2, "expected_nA": 0.04}])
+    d.update(kw)
+    return d
+
+
+class Service:
+    """The stage meter service's part in the automatic park: it sends the setpoint the runner asks for (the magnet
+    takes it, or refuses with a reason) and gives the runner the reply."""
+
+    def __init__(self, world, runner, refuse=None):
+        self.world, self.runner, self.refuse, self.n = world, runner, refuse, 0
+
+    def loop(self):
+        amps = self.runner.magnet_request(self.world.t)
+        if amps is None:
+            return
+        self.n += 1
+        cid = f"c{self.n}"
+        self.runner.magnet_sent(cid, self.world.t)
+        why = self.refuse(self.n) if self.refuse else None
+        if not why:
+            self.world.sp = amps
+        self.runner.magnet_reply(cid, not why, why or "", self.world.t)
+
+
+def run_with(service, world, rec, runner, seconds, until=None):
+    end = world.t + seconds
+    while world.t < end:
+        if run(world, rec, runner, 0.1, until):
+            return True
+        service.loop()
+    return False
+
+
+def timed_to_dose(world, rec, runner):
+    runner.act("start")
+    press(runner, "retracted")
+    press(runner, "bias_set")
+    run(world, rec, runner, 2.0)
+    press(runner, "on_peak")
+    assert runner.step == "insert" and runner.dark["how"].startswith("counted by time")
+    assert "inserted" in buttons(runner) and not run(world, rec, runner, 9.0, until=lambda: runner.cup_ref)
+    assert run(world, rec, runner, 3.0, until=lambda: runner.cup_ref)     # (its mean over 10 s is the rate)
+    v = runner.view(world.t)
+    assert any(x[0] == "Time" and "at 1.02 nA" in x[1] for x in v["values"])
+    press(runner, "park", world=world)
+    run(world, rec, runner, 1.0)
+    press(runner, "inserted", world=world)      # "Stage at ...: back to the peak": the clock starts
+    assert runner.step == "dose" and rec.s.timed and rec.s.gain == pytest.approx(1.02e-9, rel=1e-3)
+
+
+def test_a_plan_counted_by_time_parks_the_beam_by_itself_at_the_end(tmp_path):
+    """Sapphire: the stage meter reads nothing; the dose is the time at the cup's current read before the stage
+    went in, the beam parked by itself at the target, then the closing cup reading brackets it."""
+    world = SapphireWorld()
+    world, rec, runner, events = make(tmp_path, timed_plan(), world)
+    p = runner.plan
+    assert p.timed and runner.mode == "" and not runner.plan_warnings[1:]
+    times = runner.snapshot(world.t)["spots"]                   # (worked out from the plan's guesses at first)
+    assert times[0]["time_s"] == pytest.approx(p.seconds(p.spots[0], 0.9e-9), abs=0.5)    # (to the second)
+    assert times[0]["time_how"] == "the plan's guess"
+    assert times[1]["time_s"] == pytest.approx(3e13 * p.area_cm2(p.spots[1]) * E_CHARGE / (2 * 0.04e-9), abs=0.5)
+    timed_to_dose(world, rec, runner)
+    assert runner.mode == "time"
+    svc = Service(world, runner)
+    run_with(svc, world, rec, runner, 30.0)
+    snap = runner.snapshot(world.t)
+    assert 0.3 < snap["progress"] < 0.5 and snap["dose_left_s"] == pytest.approx(p.seconds(p.spots[0], 1.02e-9) - 30,
+                                                                                  abs=1.0)
+    assert "left" in snap["hero"] and "%" in snap["hero"]
+    assert snap["spots"][1]["time_how"] == "the plan's guess"   # (another beam: its own guess still)
+    assert run_with(svc, world, rec, runner, 120.0, until=lambda: runner.step == "close_out")
+    assert runner.beam_parked and rec.s.state == "paused" and world.sp == pytest.approx(runner.park_current())
+    assert any("parked by itself" in e[1] for e in events)
+    phi_parked = rec.snapshot(world.t)["dose.fluence_cm2"]
+    assert phi_parked == pytest.approx(3e13, rel=0.01)
+    press(runner, "retracted", world=world)     # "Stage retracted: back to the peak"
+    world.beam = 0.95e-9                        # (the beam fell 7 % while implanting)
+    assert run(world, rec, runner, 15.0, until=lambda: runner.spot.name == "S2")
+    s1 = p.spots[0]
+    assert s1.status == "done" and s1.result["closing_check_pct"] == pytest.approx(100 * (1.02 / 0.97 - 1), abs=0.5)
+    row = read_log(1, str(tmp_path / "fluence"))[0]
+    assert row["mode"] == "time" and row["gain"] == "" and "counted by time" in row["notes"]
+    assert float(row["fluence_cm2"]) == pytest.approx(phi_parked, rel=1e-4)
+    assert float(row["fluence_cm2"]) == pytest.approx(fluence_of(world.true_charge * 1.02, p, s1), rel=0.01)
+    # (the cup reads 0.02 nA over the beam in this world, so the clock counts 1.02 nA)
+    assert float(row["fluence_low_cm2"]) == pytest.approx(phi_parked * 0.97 / 1.02, rel=0.01)
+    assert row["fc_nA"].count(";") == 1 and float(row["mean_nA"]) == pytest.approx(1.02, rel=1e-3)
+    assert runner.last_cup["52Cr-"]["I"] == pytest.approx(0.97e-9, rel=0.01)
+    assert runner.snapshot(world.t)["spots"][0]["time_s"] == pytest.approx(float(row["beam_s"]), abs=1.0)
+
+
+def test_a_timed_dose_whose_park_is_refused_runs_on_and_asks(tmp_path):
+    """A recipe holds the magnet: the setpoint is refused, the time counted on (the beam is still on the sample),
+    tried again, then the operator is asked; parked by hand, the dose ends there."""
+    world = SapphireWorld()
+    world, rec, runner, events = make(tmp_path, timed_plan(closing_check=False), world)
+    timed_to_dose(world, rec, runner)
+    svc = Service(world, runner, refuse=lambda n: "magnet is controlled by Overnight shutdown - stop it first")
+    assert run_with(svc, world, rec, runner, 120.0, until=lambda: (runner.auto or {}).get("state") == "failed")
+    assert svc.n == 3 and rec.s.state == "running" and not runner.beam_parked
+    assert "park it NOW" in runner.attention and runner.snapshot(world.t)["stat_attention"] == 1.0
+    assert runner.view(world.t)["hero"] == "PARK THE BEAM NOW" and "park" in buttons(runner)
+    run_with(svc, world, rec, runner, 5.0)
+    assert svc.n == 3                           # (no more tries: the operator's turn)
+    phi = rec.snapshot(world.t)["dose.fluence_cm2"]
+    assert phi > 3e13 * 1.05                    # (counted on: the beam stayed on the spot)
+    press(runner, "park", world=world)
+    assert runner.spot.name == "S2" and runner.plan.spots[0].status == "done"
+    row = read_log(1, str(tmp_path / "fluence"))[0]
+    assert float(row["fluence_cm2"]) == pytest.approx(
+        fluence_of(world.true_charge * 1.02, runner.plan, runner.plan.spots[0]), rel=0.01)
+    assert sum(1 for e in events if "automatic park" in e[1]) == 3
+
+
+def test_a_timed_dose_measures_the_cup_again_and_carries_on_through_a_restart(tmp_path):
+    world = SapphireWorld()
+    world, rec, runner, events = make(tmp_path, timed_plan(), world)
+    timed_to_dose(world, rec, runner)
+    run(world, rec, runner, 20.0)
+    assert "Measure the cup again" in [b["label"] for b in runner.view(world.t)["buttons"]]
+    press(runner, "recalibrate")
+    assert runner.step == "recal_retract"
+    press(runner, "park", world=world)          # "Park, then retract": the clock stops
+    assert runner.step == "recal_out" and rec.s.state == "paused"
+    run(world, rec, runner, 5.0)
+    press(runner, "retracted", world=world)     # back to the peak
+    world.beam = 0.8e-9
+    assert run(world, rec, runner, 15.0, until=lambda: runner.cup_ref)
+    assert runner.view(world.t)["values"][-2][0] == "Rate so far"
+    press(runner, "park", world=world)
+    press(runner, "inserted", world=world)
+    assert runner.step == "dose" and rec.s.gain == pytest.approx(0.82e-9, rel=1e-3)
+    assert rec.s.gsegs[0]["k_end"] == pytest.approx(0.82e-9, rel=1e-3)
+    run(world, rec, runner, 5.0)
+    q = rec.charge(world.t)[0]
+    rec.save(world.t)
+    world.t += 20.0                             # the service down for 20 s: the beam left on the spot
+    rec2 = DoseRecorder(str(tmp_path / "fluence"), tail_s=0.0, clock=lambda: world.t)
+    assert rec2.restore()
+    runner2 = PlanRunner(rec2, str(tmp_path / "plan.json"), clock=lambda: world.t)
+    assert runner2.step == "dose" and rec2.s.state == "running" and "restarted" in runner2.attention
+    assert rec2.charge(world.t)[0] == pytest.approx(q + 0.82e-9 * 20.0, rel=0.01)
+    assert runner2.rate["I"] == pytest.approx(0.82e-9, rel=1e-3) and runner2.last_cup["52Cr-"]
+
+
+def test_a_timed_plan_s_noisy_beam_and_its_checks(tmp_path):
+    """A beam too noisy to pass as steady: its mean can be taken (and says so). How it counts can't change during a
+    dose, nor can a spot's atoms per ion or beam energy; a park mass on a spot's own peak is refused."""
+    import random
+    world = SapphireWorld(beam=40e-12)
+    world, rec, runner, events = make(tmp_path, timed_plan(), world)
+    rng = random.Random(5)
+    base = world.cup_current
+    world.cup_current = lambda r: base(r) * (1 + rng.gauss(0, 0.6))     # (60 % from reading to reading)
+    runner.act("start")
+    press(runner, "retracted")
+    press(runner, "bias_set")
+    run(world, rec, runner, 2.0)
+    press(runner, "on_peak")
+    run(world, rec, runner, 14.0)
+    assert runner.cup_ref is None and "use_cup_mean" in buttons(runner)
+    press(runner, "use_cup_mean")
+    assert runner.cup_ref["I"] == pytest.approx(60e-12, rel=0.3) and runner.cup_ref["sem"] > 0
+    press(runner, "inserted")
+    assert runner.step == "dose" and any("not steady" in n for n in runner.notes)
+    d = runner.plan.definition()
+    with pytest.raises(PlanError, match="how the plan counts"):
+        runner.set_plan(dict(d, count_by="meter"))
+    d["spots"][0]["atoms_per_ion"] = 2
+    with pytest.raises(PlanError, match="under way"):
+        runner.set_plan(d)
+    with pytest.raises(PlanError, match="its 27.5 amu peak"):
+        check_plan(timed_plan(spots=[{"name": "X", "distance_mm": 9.0, "target_cm2": 1e13, "mass_amu": 27.5}]))
+    with pytest.raises(PlanError, match="whole number"):
+        check_plan(timed_plan(spots=[{"name": "X", "distance_mm": 9.0, "target_cm2": 1e13, "atoms_per_ion": 1.5}]))
+    _, warnings = check_plan(timed_plan(park_amu=None))
+    assert any("no parking" in w for w in warnings)
+
+
 def test_the_stage_reach_and_the_biased_edge_are_warned_of():
     from src.core.dose_plan import BIAS_EDGE_MM
     _, warnings = check_plan(plan(reach_mm=10.0, sample_h_mm=20.0, spots=[
@@ -555,7 +757,8 @@ def test_the_plans_that_come_with_the_software():
     from src.core.paths import CONFIG_DIR
     folder = os.path.join(CONFIG_DIR, "spot_plans")
     names = sorted(n for n in os.listdir(folder) if n.endswith(".json"))
-    assert names == ["coupon_full_overpolish.json", "coupon_short_overpolish.json", "sims_standards.json"]
+    assert names == ["coupon_full_overpolish.json", "coupon_short_overpolish.json", "sapphire_cr_timed.json",
+                     "sims_standards.json"]
     plans = {}
     for n in names:
         with open(os.path.join(folder, n)) as f:
@@ -577,3 +780,25 @@ def test_the_plans_that_come_with_the_software():
     std = plans["sims_standards.json"]
     assert std.park_amu is None and all(s.species and s.mass_amu for s in std.spots)
     assert max(s.distance_mm for s in std.spots) < min(s.distance_mm for s in short.spots)   # (below the coupon)
+    sap = plans["sapphire_cr_timed.json"]               # (the 40 mm strip, taped at its ends: 9 to 33 mm)
+    assert sap.timed and sap.park_amu == 27.5 and not any(s.biased for s in sap.spots)
+    assert min(s.distance_mm for s in sap.spots) >= 9.0 and max(s.distance_mm for s in sap.spots) <= 33.0
+    assert all(s.species and s.mass_amu for s in sap.spots) and sap.recal_min == 0
+    by = {s.name: s for s in sap.spots}
+    assert sap.atoms(by["S1"]) == 2 and sap.ion_keV(by["S2"]) == 18.3 and sap.ion_keV(by["S4"]) == 26.9
+    for name in ("S1", "S2", "S3", "S4"):               # (the molecules' Cr all at the S1 reference's 14 keV)
+        s = by[name]
+        assert sap.ion_keV(s) * 52.0 / s.mass_amu == pytest.approx(14.0, abs=0.05)
+    assert by["S7ref"].expected_nA == pytest.approx(26 * 250 / 7000, rel=1e-3)
+    assert sap.seconds(by["S1"], by["S1"].expected_nA * 1e-9) == pytest.approx(9416, rel=0.01)    # (2 h 37 min)
+
+
+def test_a_peak_left_from_an_earlier_run_does_not_hold_up_the_edge_reading(tmp_path):
+    """The cup's readings wait for the magnet to be back on the peak only after this spot's peak is taken: a peak
+    kept from an earlier run (another beam) doesn't stop the edge reference's full reading."""
+    world = MagnetWorld()
+    world, rec, runner, events = make(tmp_path, plan(edge_caliper_mm=None, park_amu=27.5), world)
+    runner.peak = {"sp": 30.0, "rb": 30.0, "t": world.t - 3600}     # (Cr's, say: the magnet now on 28Si-'s)
+    runner.act("start")
+    assert runner.step == "edge_full"
+    assert run(world, rec, runner, 6.0, until=lambda: runner.cup_ref is not None)

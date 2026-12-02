@@ -19,6 +19,13 @@ The k measured again when the stage comes out closes the stretch. If k moved one
 fluence lies between the stretch counted with either: the record gives that range (fluence_low_cm2 and
 fluence_high_cm2), the live count being one end of it.
 
+A timed dose (a spot plan counted by time: an insulating sample, or a meter not to be trusted) counts the time
+with the beam on the sample at the Faraday cup's current measured before, instead of the meter's readings: the
+recorder holds a unit current, and the gain is the cup's current (A), so each stretch between two cup readings
+keeps its own rate, and the reading at the end brackets the last stretch as k's does. The meter's readings are
+still logged, not counted, and a stale display isn't a gap. A short restart of the service (TIMED_CARRY_S) doesn't
+stop the clock: the beam was left where it was, so the time the service was down is counted.
+
 Records go to data/fluence/fluence_log.csv (one row per spot) and the readings of each dose to
 data/fluence/readings/ (data_sim/ in the simulator: src/core/paths.py).
 
@@ -43,6 +50,7 @@ E_CHARGE = 1.602176634e-19
 FLUENCE_DIR = os.path.join(paths.DATA_DIR, "fluence")
 LOG_PATH = os.path.join(FLUENCE_DIR, "fluence_log.csv")
 STATE_PATH = os.path.join(FLUENCE_DIR, "active_dose.json")
+TIMED_CARRY_S = 120.0           # a timed dose's clock carries on through a restart this short (longer: a gap, paused)
 
 LOG_COLUMNS = [
     "record_id", "source", "status", "spot", "species", "atoms_per_ion", "charge_per_ion", "bias_kV", "aperture_mm",
@@ -121,6 +129,8 @@ class _State:
     N_pending: float = 0.0          # (I - dark) integrated while the gain was unknown (C)
     gsegs: list = field(default_factory=list)   # stretches of one gain: {k, k_end, t0, t1, N, M}
     gains: list = field(default_factory=list)   # each measurement of the gain (for the record)
+    timed: bool = False             # counted as time x the gain (the cup's current, A), not on the meter's readings
+    meter_dark: Optional[list] = None   # (timed) the meter's dark before the dose, given back after it
 
 
 class DoseRecorder:
@@ -136,8 +146,9 @@ class DoseRecorder:
         self.pending = None             # ("pause" | "stop", due time, stop args)
         self.on_record = None           # called with each record written
         self.s = _State()
-        self.I = None                   # the reading holding now (A), None if unknown
+        self.I = None                   # the reading holding now (A), None if unknown (1 through a timed dose)
         self.over = False
+        self.I_meter, self.over_meter = None, False     # the meter's own reading, whatever is counted
         self.seg_start = None           # start of the open segment (integrating) or None
         self.gap_start = None           # start of the current gap (stale or over range)
         self.pause_start = None
@@ -169,7 +180,7 @@ class DoseRecorder:
                 self.s.N_pending += net
             else:
                 self.s.Q += self.s.gain * net
-            self.s.Q_raw += self.I * dt
+            self.s.Q_raw += self._raw(dt)
             self.s.beam_s += dt
             if self.s.gsegs:
                 g = self.s.gsegs[-1]
@@ -178,16 +189,23 @@ class DoseRecorder:
                 g["t1"] = t
         self.seg_start = None
 
+    def _raw(self, dt):
+        """The charge without the dark over dt at the reading held (timed: the same as counted)."""
+        return (self.s.gain or 0.0) * dt if self.s.timed else self.I * dt
+
     def _reopen(self, t):
         """After closing at t mid-count: carry on counting from t."""
         if self.s.state == "running" and self.I is not None and not self.over and self.gap_start is None:
             self.seg_start = t
 
     # --- operator actions ---------------------------------------------------------------------------------
-    def start(self, spec: dict, t=None, dark_A=None, dark_sd_A=None, gain=1.0):
+    def start(self, spec: dict, t=None, dark_A=None, dark_sd_A=None, gain=1.0, timed=False):
         """dark_A: the dark current to subtract (default: the last one measured or set). gain: what (I - dark)
-        is multiplied by (a spot plan's biased stage), None if it is to be measured once counting has begun."""
+        is multiplied by (a spot plan's biased stage), None if it is to be measured once counting has begun.
+        timed: count the time at gain (A, the Faraday cup's current) instead of the meter's readings."""
         t = self.clock() if t is None else t
+        if timed and not (gain is not None and float(gain) > 0):
+            raise ValueError("a timed dose needs the current it counts (A)")
         if self.active:
             self.stop("aborted", t, note="replaced by a new dose", now=True)
         dark = self.s.dark_A if self.s.state == "idle" else 0.0
@@ -196,14 +214,20 @@ class DoseRecorder:
             dark, dark_sd = self.dark_last["dark_A"], self.dark_last["sd_A"]
         if dark_A is not None:
             dark, dark_sd = float(dark_A), dark_sd_A
+        meter_dark = None
+        if timed:
+            meter_dark, dark, dark_sd = [dark, dark_sd], 0.0, None
         self.s = _State(state="running", spec=asdict(DoseSpec.from_dict(spec)),
                         record_id=time.strftime("%Y%m%d_%H%M%S", time.localtime(t)), t_start=t, dark_A=dark,
-                        dark_sd_A=dark_sd, gain=None if gain is None else float(gain))
+                        dark_sd_A=dark_sd, gain=None if gain is None else float(gain), timed=bool(timed),
+                        meter_dark=meter_dark)
         self.s.gsegs = [{"k": self.s.gain, "k_end": None, "t0": t, "t1": t, "N": 0.0, "M": 0.0}]
         self.recent = []
         self._open_readings(new=True)
         self.target_announced = False
         self.gap_start, self.pause_start = None, None
+        if timed:
+            self.I, self.over = 1.0, False
         self.seg_start = t if (self.I is not None and not self.over) else None
         if self.seg_start is None:
             self.gap_start = t
@@ -275,7 +299,11 @@ class DoseRecorder:
                 self.on_record(rec)
             except Exception:       # (a caller's callback must not lose the record, which is written)
                 log.exception("on_record failed")
-        self.s = _State(dark_A=self.s.dark_A, dark_sd_A=self.s.dark_sd_A)
+        timed = self.s.timed
+        dark = (self.s.meter_dark or [0.0, None]) if timed else [self.s.dark_A, self.s.dark_sd_A]
+        self.s = _State(dark_A=dark[0], dark_sd_A=dark[1])
+        if timed:                   # (the meter's reading holds again)
+            self.I, self.over = self.I_meter, self.over_meter
         self.seg_start = self.gap_start = self.pause_start = None
         self.recent = []
         self._clear_saved()
@@ -283,6 +311,10 @@ class DoseRecorder:
 
     def set_dark(self, dark_A, sd_A=None, t=None):
         t = self.clock() if t is None else t
+        if self.s.timed and self.active:        # (nothing to subtract from a timed dose: the meter's, for after it)
+            self.s.meter_dark = [float(dark_A), sd_A]
+            self.dark_last = {"dark_A": float(dark_A), "sd_A": sd_A, "t": t, "n": None}
+            return
         if self.s.state == "running" and self.seg_start is not None:
             self._close(t)
             self._reopen(t)
@@ -371,8 +403,14 @@ class DoseRecorder:
     # --- driven by the service ------------------------------------------------------------------------------
     def on_reading(self, I, t0, text="", mV=None, overrange=False):
         """A newly confirmed reading: current I (A; None if over range), first seen at t0."""
+        self.I_meter, self.over_meter = (None if overrange else I), bool(overrange)
         if self.dark_job is not None and I is not None and not overrange:
             self.dark_job["n"] += 1
+        if self.s.timed:            # (counted on time: the reading is logged, not counted)
+            if self.s.state == "running":
+                self.s.n_readings += 1
+                self._append_reading(t0, text, mV, I)
+            return
         if self.s.state == "running":
             if self.seg_start is not None:
                 self._close(max(t0, self.seg_start))
@@ -400,9 +438,9 @@ class DoseRecorder:
         self._t_frame = t
         dj = self.dark_job
         if dj is not None:
-            if valid and self.I is not None and not self.over and t > dj["t0"]:
-                dj["sum"] += self.I * dt
-                dj["sum2"] += self.I * self.I * dt
+            if valid and self.I_meter is not None and not self.over_meter and t > dj["t0"]:
+                dj["sum"] += self.I_meter * dt
+                dj["sum2"] += self.I_meter * self.I_meter * dt
                 dj["time"] += dt
             if t >= dj["until"]:
                 if dj["time"] > 0.5 * (dj["until"] - dj["t0"]):
@@ -416,6 +454,8 @@ class DoseRecorder:
                 self.dark_job = None
         if self.s.state != "running":
             return
+        if self.s.timed:            # (the time counts whatever the display shows)
+            valid = True
         if not valid and self.seg_start is not None and t_conf is not None:
             # the display went stale: stop at the last frame that showed the reading; a short spell is bridged
             if t - t_conf > self.max_gap_s:
@@ -459,7 +499,7 @@ class DoseRecorder:
                 pend += net
             else:
                 q += self.s.gain * net
-            q_raw += self.I * dt
+            q_raw += self._raw(dt)
         return q, q_raw, pend
 
     def charge(self, t=None):
@@ -503,9 +543,9 @@ class DoseRecorder:
         q, q_raw = self.charge(t)
         phi = self.fluence(q)
         target = sp.target_cm2
-        rate = self.rate_A()
+        rate = self.s.gain if self.s.timed else self.rate_A()
         eta = None
-        if target and rate and rate > 0 and self.s.state == "running":
+        if target and rate and rate > 0 and (self.s.state == "running" or self.s.timed):   # (timed: paused, too)
             per_s = rate / (sp.charge_per_ion * E_CHARGE) * sp.atoms_per_ion / sp.area()
             eta = max(0.0, (target - phi) / per_s)
         reached = bool(target and phi >= target)
@@ -521,7 +561,7 @@ class DoseRecorder:
             "dose.integrating": self.seg_start is not None, "dose.rate_nA": None if rate is None else rate * 1e9,
             "dose.n_readings": self.s.n_readings, "dose.notes": list(self.s.notes[-5:]),
             "dose.last_record": self.last_record, "dose.gain": self.s.gain if self.s.gain is not None else None,
-            "dose.gain_pending": self.s.gain is None,
+            "dose.gain_pending": self.s.gain is None, "dose.timed": self.s.timed,
         })
         return out
 
@@ -537,7 +577,7 @@ class DoseRecorder:
         qb = self.charge_bounds()
         extra = {k: meta.get(k, "") for k in ("plan", "mode", "distance_mm", "caliper_mm", "fc_nA",
                                                 "closing_check_pct", "passes")}
-        extra["gain"] = "; ".join(f"{k:.5g}" for k in gains) if plan_gain else ""
+        extra["gain"] = "; ".join(f"{k:.5g}" for k in gains) if (plan_gain and not self.s.timed) else ""
         extra["fluence_low_cm2"] = f"{self.fluence(qb[0]):.5g}" if qb is not None else ""
         m = float(sp.magnification or 1.0)                 # (the fluence per aperture area: on the spot it is / M^2)
         extra["fluence_m1_cm2"] = "" if sp.area_cm2 else f"{phi * m * m:.5g}"
@@ -668,8 +708,19 @@ class DoseRecorder:
         self._open_readings(new=False)
         down = max(0.0, t - (self.s.t_saved or t))
         was = self.s.state
+        self.pending, self.gap_start = None, None
+        if self.s.timed:
+            self.I, self.over = 1.0, False
+            if was == "running" and down <= TIMED_CARRY_S:
+                # a short restart: the beam was left on the spot, so the clock carries on through it
+                self.s.notes.append(f"service restarted: {down:.0f} s without the service, counted (timed)")
+                self.pause_start, self.seg_start = None, self.s.t_saved if self.s.t_saved is not None else t
+                self.save(t)
+                return True
         if was == "running":
             self.s.gap_s += down
+            if self.s.timed:
+                self.s.missed_C += (self.s.gain or 0.0) * down
         else:
             self.s.paused_s += down
         self.s.state, self.pause_start, self.pending = "paused", t, None

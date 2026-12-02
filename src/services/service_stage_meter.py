@@ -41,8 +41,9 @@ Commands (src/core/commands.py, subsystem "stage_meter"):
     ion_beam.endstation.dose.cmd_set_dark     amps
     ion_beam.endstation.dose.cmd_plan_set     the plan {name, species, aperture_mm, beam_energy_keV,
                                                edge_caliper_mm, caliper_inwards, drift_pct, recal_min, reach_mm,
-                                               spots: [{name, distance_mm, bias_kV, target_cm2, spot_mm, notes,
-                                               species, mass_amu}], ...}; while it runs, the spots still to do
+                                               count_by ("meter" or "time"), spots: [{name, distance_mm, bias_kV,
+                                               target_cm2, spot_mm, notes, species, mass_amu, atoms_per_ion,
+                                               beam_keV, expected_nA}], ...}; while it runs, the spots still to do
                                                can change, and the spot under way's target and notes
     ion_beam.endstation.dose.cmd_plan_clear / cmd_plan_start / cmd_plan_stop
     ion_beam.endstation.dose.cmd_plan_action  {action, step, value}: the operator's press in a step
@@ -54,7 +55,10 @@ Commands (src/core/commands.py, subsystem "stage_meter"):
 
 The Faraday cup's current for the spot plan comes from the SMU's telemetry (ion_beam.beamline.faraday.smu
 .rb_current, its size, once the range has settled), whether the cup is in from the PLC's, and the analysing
-magnet's setpoint and readback (for parking the beam) from the magnet's.
+magnet's setpoint and readback (for parking the beam) from the magnet's. A plan counted by time parks the beam by
+itself at each spot's target: the service sends the magnet's setpoint (ion_beam.beamline.magnet
+.sp_requested_current, origin "stage_meter", under no lease, so a recipe holding the magnet refuses it and the
+plan asks the operator to park).
 
 Files (in data/, or data_sim/ in the simulator): fluence/fluence_log.csv (one row per dose),
 fluence/readings/ (each dose's readings), stage_meter/readings/ (every confirmed reading, by day),
@@ -87,14 +91,15 @@ import orjson
 import zmq
 
 from src.core import lab_config, paths
-from src.core.commands import bind_retrying
+from src.core.commands import SUCCESS, CommandClient, bind_retrying
 from src.core.device_service import DeviceService
 from src.core.dose_plan import PLAN_FILE, PlanError, PlanRunner
 from src.core.dose_recorder import FLUENCE_DIR, DoseRecorder, DoseSpec
 from src.core.log_setup import Throttle, setup_logging
-from src.core.network_map import (TOPIC_MAGNET_DATA, TOPIC_PLC_DATA, TOPIC_SMU_DATA, TOPIC_STAGE_METER_DATA,
-                                  TOPIC_STAGE_METER_IMAGE, ZMQ_PORT_MAGNET_PUB, ZMQ_PORT_PLC_PUB, ZMQ_PORT_SMU_PUB,
-                                  ZMQ_PORT_STAGE_METER_CMD, ZMQ_PORT_STAGE_METER_IMG, ZMQ_PORT_STAGE_METER_PUB)
+from src.core.network_map import (COMMAND_ENDPOINTS, TOPIC_MAGNET_DATA, TOPIC_PLC_DATA, TOPIC_SMU_DATA,
+                                  TOPIC_STAGE_METER_DATA, TOPIC_STAGE_METER_IMAGE, ZMQ_PORT_MAGNET_PUB,
+                                  ZMQ_PORT_PLC_PUB, ZMQ_PORT_SMU_PUB, ZMQ_PORT_STAGE_METER_CMD,
+                                  ZMQ_PORT_STAGE_METER_IMG, ZMQ_PORT_STAGE_METER_PUB)
 from src.core.os_helper import harden_windows_process
 from src.core.paths import simulation_enabled
 from src.drivers import led_meter_ocr as ocr
@@ -106,6 +111,7 @@ PLAN = "ion_beam.endstation.dose_plan"
 CUP = "ion_beam.beamline.faraday.smu"
 CUP_IN = "ion_beam.beamline.diagnostics.stat_fc_inserted"
 MAGNET = "ion_beam.beamline.magnet"
+MAGNET_SP = f"{MAGNET}.sp_requested_current"
 STATE_DIR = os.path.join(paths.DATA_DIR, "stage_meter")
 CALIBRATION_KEYS = ("r_shunt_ohm", "offset_V", "polarity", "calibration")
 NO_FRAMES_S = 2.0               # no frame for this long: the camera isn't delivering
@@ -431,6 +437,9 @@ class StageMeterService(DeviceService):
             self.sub.connect(endpoint)
         for topic in (TOPIC_SMU_DATA, TOPIC_PLC_DATA, TOPIC_MAGNET_DATA):
             self.sub.setsockopt(zmq.SUBSCRIBE, topic)
+        # The automatic park of a plan counted by time: the magnet's setpoint sent from here (this thread only)
+        self.cmd = CommandClient({"magnet": COMMAND_ENDPOINTS["magnet"]}, context=self.context, default_timeout=3.0)
+        self.cmd.connect_all()
         self.sim_stage = None
         self.read_hist = deque()            # (frame time, read) over the last READ_RATE_S
         self.last_reading = None            # the newest frame's verdict
@@ -512,6 +521,7 @@ class StageMeterService(DeviceService):
         self.plan.save()
         self.img_socket.close(0)
         self.sub.close(0)
+        self.cmd.close()
 
     def _r_text(self) -> str:
         return f"{float(self.cfg['r_shunt_ohm']) / 1e3:.3f} kOhm"
@@ -564,6 +574,7 @@ class StageMeterService(DeviceService):
             self._camera_ok = camera_ok
         self._read_subs(now)
         self.plan.tick(now)
+        self._plan_magnet(now)
         self._publish_meter(now, camera_ok)
         self._publish_dose(now)
         self._publish_plan(now)
@@ -576,6 +587,7 @@ class StageMeterService(DeviceService):
         self.recorder.on_frame(self._t_rec, False, self.filter.t_conf)
         self._read_subs(now)
         self.plan.tick(now)
+        self._plan_magnet(now)
         self._publish_meter(now, False)
         self._publish_dose(now)
         self._publish_plan(now)
@@ -604,6 +616,20 @@ class StageMeterService(DeviceService):
                 self.plan.on_cup(now, None, inserted=None if v is None else bool(v))
             elif topic == TOPIC_MAGNET_DATA:
                 self.plan.on_magnet(now, d.get(f"{MAGNET}.sp_actual_current"), d.get(f"{MAGNET}.rb_current"))
+
+    def _plan_magnet(self, now: float):
+        """The spot plan's automatic park (a dose counted by time at its target): the magnet's setpoint goes from
+        here, as the operator's would, under no lease; the magnet's answer goes back to the plan."""
+        amps = self.plan.magnet_request(now)
+        if amps is not None:
+            cmd_id = self.cmd.send("magnet", MAGNET_SP, float(amps), origin="stage_meter", timeout=3.0)
+            self.plan.magnet_sent(cmd_id, now)
+        if amps is None and not self.cmd.inflight:
+            return
+        for reply in self.cmd.poll(0):
+            ok = reply.get("status") in SUCCESS
+            self.plan.magnet_reply(reply.get("id"), ok, reply.get("reason") or str(reply.get("status") or ""),
+                                   time.time())
 
     def _plan_event(self, text: str, severity: str = "INFO"):
         self.events.log_general(text, severity=severity)
@@ -706,6 +732,7 @@ class StageMeterService(DeviceService):
             f"{DOSE}.stat_not_counting": 1.0 if not_counting else 0.0,
             f"{DOSE}.not_counting_reason": reason,
             f"{DOSE}.stat_target_reached": 1.0 if (active and snap.get("dose.target_reached")) else 0.0,
+            f"{DOSE}.stat_timed": 1.0 if (active and snap.get("dose.timed")) else 0.0,
             f"{DOSE}.record_id": snap.get("dose.record_id") or "",
             f"{DOSE}.spot": spec.get("spot", "") if active else "",
             f"{DOSE}.spec": spec if active else None,

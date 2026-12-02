@@ -70,7 +70,7 @@ where Q is the charge counted and t the time counted.
 
 ## Spot plans
 
-A spot plan carries out a sample's spots one after another. At each step the panel says what to set (the stage bias, where to put the stage, when to park the beam) and waits for you to confirm it, and it works out which current to count. It exists for the biased stage: a positive bias makes the stage collect slow secondary electrons as well as the beam, as much again or more, so the stage current is no longer the beam current.
+A spot plan carries out a sample's spots one after another. At each step the panel says what to set (the stage bias, where to put the stage, when to park the beam) and waits for you to confirm it, and it works out which current to count. It exists for the biased stage: a positive bias makes the stage collect slow secondary electrons as well as the beam, as much again or more, so the stage current is no longer the beam current. A plan can also count its doses by time at the cup's current, for a sample that carries no current at all, and park the beam by itself at the end of each spot (see [Counted by time](#counted-by-time-sapphire-any-insulator)).
 
 ### The geometry
 
@@ -112,6 +112,24 @@ and pauses a dose. **Back to the peak** (or **Stage at ... : back to the peak**)
 
 Parking adds one thing to k: the beam must come back to what the cup read. Check it once with the stage out: note the cup, park, come back, and compare. Within a percent or so, park; otherwise move with the beam on and let the passes be counted.
 
+### Counted by time (sapphire, any insulator)
+
+A sample that carries no current to the stage (sapphire, any insulator), or a stage meter you don't trust, can't be counted on the stage current. With **Count the dose by: time at the cup's current**, each dose is the time the beam is on the sample at the Faraday cup's current read just before the stage goes in:
+
+    fluence = I_cup × t / (|q| e) × atoms per ion / area
+
+- **The rate** is the cup's mean over 10 s on the spot's peak, the stage retracted, once it is steady (its mean known to 2 %, its two halves within 5 % of each other), counting only readings taken since the step began and since the magnet came back on the peak. Beams down to a few pA count (the SMU resolves far less), so the sub-nA beams of Cr⁻, Cr₂⁻ and CrO⁻ work. A beam too noisy ever to pass as steady offers **Use the mean: ... ± n %** after 12 s: the mean as it is, noted in the record.
+- **The dark step is passed over**, and the stage meter isn't used (its readings are still logged with the dose).
+- **The clock** starts at **Stage at ... : back to the peak** and stops at once when you park (no meter lag to wait for). The step shows the percentage done and the time left (**39.8 % · 0:49:47 left**), a bar, the rate, the beam time so far of the total, the clock time it ends and the fluence.
+- **At the target the beam is parked by itself.** The service sets the magnet for the park mass (the same current **Park the beam** would send) and the clock stops as the setpoint goes. The step then asks for the closing reading: retract, **Stage retracted: back to the peak**, and the cup's reading at the end brackets the dose with the rate it was counted at (`fluence_low_cm2`, `fluence_high_cm2`; the closing check is the counted rate against it). Nobody has to be there at the end: the closing reading can wait until you come back.
+- **If the magnet refuses** (a recipe that set the magnet itself holds its lease, or the magnet service isn't running), the beam is still on the sample, so the clock runs on from the moment the setpoint went, and it is tried again 3 s later, three times in all. Then the step says **PARK THE BEAM NOW**, the alarm flag goes up, and **Park** (or **Beam parked**, if you took it off another way) ends the dose then. Parking must be on in the plan; without it nothing takes the beam off and the plan warns of it.
+- **Measure the cup again** (park, retract, back to the peak, the cup's new steady reading, park, back in) carries the clock on at the new reading; the stretch before is bracketed by the two readings. **Ask for the cup again every** *m* min prompts it (0: never, as in the sapphire plan).
+- **A restart of the stage meter service** shorter than 2 minutes doesn't stop the clock: the beam was left on the spot, so the time it was down is counted, and the step says to check the beam is still there. A longer one comes back paused, as any dose does (the time it was down is a gap, not counted).
+
+The time a spot takes is worked out before it starts: at its beam's latest steady cup reading (**≈**), or the plan's **Expect (nA)** for it (**~**) until its beam has been read, or **?** if neither. The **Time** column of the spots shows it, the spot under way shows what is left, and a spot done shows what it took. The notes under the table add up the beam time still to do (the stage moves and the tuning come on top).
+
+At tens of pA the cup's own zero matters: with the beam parked it should read well under 1 pA, or the rate counts it too.
+
 ### The spot size
 
 The stage lens shrinks a biased spot: the model gives M = 0.796 at +30 kV for a 28 keV beam (ray traced; within 1 % of a thin aperture lens scaled to it). The gap hardly matters in the model, because halving it doubles the field and halves the throw (0.787 with 10 mm, 0.796 with 20 mm), but the suppression ring and the field around the aperture plate are in no model, so M is uncertain until two spot sizes are measured.
@@ -152,6 +170,7 @@ The red cross is where the beam meets the sample now, as far as your presses tel
 | **Aperture**, round or square | The aperture before the stage (1.4 mm). |
 | **Beam at 0 V** | The ions' energy with the stage at 0 V (28 keV). The energy on the sample is this plus the bias, and the lens model needs it. |
 | **Fluence per** | The aperture's area (M = 1) or the lens model's spot: see [The spot size](#the-spot-size). |
+| **Count the dose by** | The stage meter's current, or time at the cup's current: see [Counted by time](#counted-by-time-sapphire-any-insulator). |
 | **Edge reference** | The caliper reading at the edge, or empty to find it first. |
 | **The caliper reading grows as the stage goes in** | Which way the caliper counts. |
 | **Park the beam while the stage moves, at** | See [Parking the beam](#parking-the-beam). |
@@ -161,7 +180,7 @@ The red cross is where the beam meets the sample now, as far as your presses tel
 | **Dark averaged over** | The dark measurement's length (30 s). |
 | **Sample (W × H)**, **Beam crosses at** | The sample's width and height (from its bottom edge, the edge reference), and where the beam crosses it from its left edge (the middle by default), for the drawing and for the warning when a spot would reach past its top. |
 | **Stage reaches** | How far up the sample, from its bottom edge, the stage can bring the beam (**not known** by default). Spots beyond it are warned of, and the drawing hatches the rest of the sample. |
-| The spots | Each spot's name, its centre's distance from the edge (**Edge→**, into the sample), its bias, its target, its diameter if measured, notes, and its own **Beam** and **amu** if not the plan's (see [Phases and beams](#phases-at-one-place-and-spots-of-their-own-beam)). The caliper reading, the energy on the sample, the model's spot size and the spot's progress are worked out beside them. Highest first. |
+| The spots | Each spot's name, its centre's distance from the edge (**Edge→**, into the sample), its bias, its target, its diameter if measured, notes, and its own **Beam** and **amu** if not the plan's (see [Phases and beams](#phases-at-one-place-and-spots-of-their-own-beam)); **Atoms** counted per ion of its beam if not the plan's (2 for Cr₂⁻: its target is then in Cr atoms per cm²), its ions' energy at 0 V (**keV at 0 V**) if another extraction voltage, and the cup current expected on its peak (**Expect (nA)**), for its time until its beam is read. The caliper reading, the energy on the sample, the model's spot size, the beam time at the expected current and the spot's progress are worked out beside them, and the beam time of all the spots to do under the table. Highest first. |
 
 **Fill...** puts a column of spots down the sample: the first spot's distance, the spacing, how many, the bias, the first target and a factor between targets (1 for all the same, 2 for a ladder of doublings). **Shift...** moves every spot still to do up (or down, negative) the sample by the same distance: for a stage that reaches less far, or further, than the plan assumed. **Load...** and **Save as...** keep plans in `data/fluence/plans/`; **Load...** opens [the plans that come with the software](#the-plans-that-come-with-the-software) in `config/spot_plans/` until you have saved one of your own. The editor shows the plan's warnings as you type (spots out of order, spots closer than 0.5 mm edge to edge, a spot within its radius of the edge or reaching past the sample's top, a spot beyond the stage's reach, a biased spot within 5 mm of the bottom edge, where the field at the stage's edge distorts it), with the drawing of the plan beside the spots. **Send to the service** sets the plan; the progress of spots of the same name is kept, unless **Reset the progress** is ticked. **Start plan** begins at the first spot still to do.
 
@@ -193,6 +212,8 @@ The coupon's spots, in order: **D** (the polish: 58 keV then 28 keV at one place
 
 The spots' distances assume the stage brings the beam at most 40 mm up the piece from its bottom edge. If it reaches elsewhere, **Shift...** moves them all.
 
+`sapphire_cr_timed.json` is the Cr-in-sapphire run of December 2026: a 40 mm strip, taped at its ends, eleven rows at nine places from 33 mm down to 9 mm at 3 mm spacing, all at 0 V and [counted by time](#counted-by-time-sapphire-any-insulator), parked at 27.5 amu. Its expected currents are the thesis's table of negative-ion beams (Cr + graphite cathode) scaled to the 1.4 mm aperture (× 250/7000, as ²⁸Si⁻ went from 7 µA to 250 nA); the beams not in the table (O⁻, CrO₂⁻, CrO₃⁻) show **?** until read. In order: **S7ref** (Cr⁻ 28 keV, 3 × 10¹⁴), **S7** (the same, then O⁻ at 10.4 kV, three O per Cr at the Cr's depth), **S5** (that O alone), **S8** and **S9** (S7ref and S7 at three times the fluence), **S1** (Cr at 14 keV per atom from Cr₂⁻ at 28 kV, two Cr per ion), and **S4**, **S3**, **S2** (CrO₃⁻, CrO₂⁻ and CrO⁻ at 26.9, 22.6 and 18.3 kV: each one's Cr at S1's 14 keV, with three, two and one O). Masses 84 and 100 are also C₇⁻ and CrC₄⁻ from a graphite cathode, and 48 (O₃⁻) is C₄⁻: CrO₂⁻ and CrO₃⁻ want a carbon-free cathode.
+
 ### Running it
 
 Each step shows what to do, the figures that matter for it (the cup, the stage, the magnet, the dark, k, the inferred beam, the drift) and its buttons. A press made just as the step changed is refused (the step it was meant for has gone). Steps with nothing to do are passed over: the stage already retracted, the bias already set, the dark of an unbiased spot.
@@ -211,7 +232,7 @@ Each step shows what to do, the figures that matter for it (the cup, the stage, 
 
 **Skip spot** (before its dose) and **Abort spot** (during it; logged, marked aborted) move on to the next spot. **Stop plan** ends the run, aborting a dose under way; the plan keeps its progress. While a plan runs, the **Dose** group's **Start**, **Stop & log** and **Abort** are for the plan's steps only; **Pause** and **Resume** still work.
 
-The plan and its progress are kept in `data/stage_meter/dose_plan.json`. If the service restarts during a spot's dose, the dose comes back paused and the step asks whether the stage is still at the spot: **Stage still there: carry on** resumes it (asking for k again on a biased spot), or **Abort spot**.
+The plan and its progress are kept in `data/stage_meter/dose_plan.json`. If the service restarts during a spot's dose, the dose comes back paused and the step asks whether the stage is still at the spot: **Stage still there: carry on** resumes it (asking for k again on a biased spot; with the beam parked, **Back to the peak** resumes it), or **Abort spot**. A dose counted by time carries on through a restart of under 2 minutes (see [Counted by time](#counted-by-time-sapphire-any-insulator)).
 
 When something looks wrong, the step says so in amber:
 
@@ -223,11 +244,14 @@ When something looks wrong, the step says so in amber:
 | `the magnet reads ..., not back on the peak's ...` | The magnet's setpoint didn't go (a lease, a fault): set it by hand to the peak's setpoint. k waits for it. |
 | `the beam swept across spot ..., already done` | The spots aren't highest first. |
 | `the magnet isn't being read: parking is off for this spot` | The magnet service isn't publishing; park by hand. |
+| `the automatic park failed (...): trying again`, `the beam couldn't be parked by itself (...): ... park it NOW` | Counted by time: the magnet refused the park (a recipe holds it, or its service is down). Park it yourself, or stop the recipe or take control first. |
+| `target reached: take the beam off the sample now (...)` | Counted by time with no parking (or no peak taken from the magnet): take the beam off, then **Beam parked**. |
+| `the service restarted: the time it was down was counted ...` | Counted by time: check the beam is still on the spot. |
 | **Cup** `OUT (the PLC says)` | The PLC says the Faraday cup is out and it reads no beam: insert it. |
 
 ### What the log keeps for a plan's spot
 
-As well as an ordinary dose's columns: `plan`, `mode` (`direct` or `ratio`), `distance_mm`, `caliper_mm`, `gain` (each k measured), `fc_nA` (each cup reading used), `closing_check_pct`, `fluence_low_cm2` and `fluence_high_cm2`, `passes`, and `fluence_m1_cm2`. The notes column has the spot's events (the bias, the dark, each k). A log written before these columns were added is renamed `fluence_log_until_<date>.csv` and a new one started.
+As well as an ordinary dose's columns: `plan`, `mode` (`direct`, `ratio`, or `time` when counted by time), `distance_mm`, `caliper_mm`, `gain` (each k measured; empty when counted by time), `fc_nA` (each cup reading used: counted by time, the rates and the closing reading), `closing_check_pct`, `fluence_low_cm2` and `fluence_high_cm2`, `passes`, and `fluence_m1_cm2`. The notes column has the spot's events (the bias, the dark, each k). A log written before these columns were added is renamed `fluence_log_until_<date>.csv` and a new one started.
 
 ## Calibrating against the Keithley 6221
 

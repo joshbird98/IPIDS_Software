@@ -355,6 +355,107 @@ def test_a_spot_plan_through_the_service(stack, world):
         smu.stop()
 
 
+class FakeMagnet:
+    """The magnet's service: its telemetry (the readback follows the setpoint at once) and its commands; the beam
+    reaches the endstation only on the peak (PEAK_A). refuse: a reason to refuse setpoints (a recipe's lease)."""
+    PEAK_A = 23.5
+
+    def __init__(self, world, refuse=None):
+        from src.core.network_map import TOPIC_MAGNET_DATA, ZMQ_PORT_MAGNET_CMD, ZMQ_PORT_MAGNET_PUB
+        self.world, self.refuse, self.sp, self.running, self.commands = world, refuse, self.PEAK_A, True, []
+        self.topic = TOPIC_MAGNET_DATA
+        ctx = zmq.Context.instance()
+        self.pub, self.router = ctx.socket(zmq.PUB), ctx.socket(zmq.ROUTER)
+        for s in (self.pub, self.router):
+            s.setsockopt(zmq.LINGER, 0)
+        C.bind_retrying(self.pub, ZMQ_PORT_MAGNET_PUB)
+        C.bind_retrying(self.router, ZMQ_PORT_MAGNET_CMD)
+        self.t = threading.Thread(target=self._run, daemon=True)
+        self.t.start()
+
+    def on_peak(self):
+        return abs(self.sp - self.PEAK_A) < 0.01
+
+    def _run(self):
+        next_pub = 0.0
+        while self.running:
+            if self.router.poll(20):
+                frames = self.router.recv_multipart()
+                msg = orjson.loads(frames[-1])
+                self.commands.append((msg["tag"], msg["value"], msg.get("origin")))
+                status, reason = (C.REJECTED, self.refuse) if self.refuse else (C.OK, "")
+                if not self.refuse:
+                    self.sp = float(msg["value"])
+                self.router.send_multipart(frames[:-1] + [orjson.dumps({"id": msg["id"], "status": status,
+                                                                        "reason": reason, "tag": msg["tag"]})])
+            if time.time() >= next_pub:
+                next_pub = time.time() + 0.1
+                self.pub.send_multipart([self.topic, orjson.dumps({
+                    "ion_beam.beamline.magnet.sp_actual_current": self.sp,
+                    "ion_beam.beamline.magnet.rb_current": self.sp, "timestamp": time.time()})])
+        self.pub.close(0)
+        self.router.close(0)
+
+    def stop(self):
+        self.running = False
+        self.t.join(2)
+
+
+def test_a_plan_counted_by_time_parks_the_beam_through_the_magnet_s_service(stack, world):
+    """Sapphire: nothing on the stage meter, the dose the time at the cup's current; at the target the service sets
+    the magnet for 27.5 amu itself (origin stage_meter), and the plan moves on to the closing reading."""
+    start, tap, client = stack
+    world.on_stage = True
+    magnet = FakeMagnet(world)
+    world.beam_on_peak = 1.0e-9
+    world.stage_current = lambda: 0.0                       # (an insulator: no current reaches the stage)
+    base_cup = world.cup_current
+    world.cup_current = lambda: base_cup() if magnet.on_peak() else 0.0
+    world.beam = 1.0e-9
+    smu = FakeSmuPublisher(world)
+    try:
+        start()
+        tap.wait_for(lambda d: d[f"{PLAN_TAGS}.loaded"] is False, timeout=5)
+        plan = {"name": "sapphire", "species": "52Cr-", "mass_amu": 52.0, "aperture_mm": 1.4, "edge_caliper_mm": 60.0,
+                "caliper_inwards": -1, "sample_h_mm": 40.0, "park_amu": 27.5, "count_by": "time",
+                "spots": [{"name": "S1", "distance_mm": 30.0, "bias_kV": 0.0, "target_cm2": 3e12, "expected_nA": 1.0}]}
+        assert request(client, f"{DOSE}.cmd_plan_set", plan)["status"] == C.OK
+        d = tap.wait_for(lambda d: d[f"{PLAN_TAGS}.loaded"] is True, timeout=3)
+        assert d[f"{PLAN_TAGS}.count_by"] == "time" and d[f"{PLAN_TAGS}.spots"][0]["time_s"] == pytest.approx(7.4, abs=0.5)
+        assert request(client, f"{DOSE}.cmd_plan_start", True)["status"] == C.OK
+
+        def press(step, action, value=None, magnet_to=None):
+            tap.wait_for(lambda d: d[f"{PLAN_TAGS}.step"] == step, timeout=8)
+            r = request(client, f"{DOSE}.cmd_plan_action", {"action": action, "step": step, "value": value})
+            assert r["status"] == C.OK, r
+            if magnet_to is not None:                       # (the panel sets the magnet once the press is taken)
+                assert client.request("magnet", "ion_beam.beamline.magnet.sp_requested_current",
+                                      magnet_to)["status"] == C.OK
+            return r
+        press("retract", "retracted")
+        press("bias", "bias_set")
+        tap.wait_for(lambda d: d.get(f"{PLAN_TAGS}.rb_cup"), timeout=5)
+        press("peak", "on_peak")
+        d = tap.wait_for(lambda d: d[f"{PLAN_TAGS}.step"] == "insert" and d[f"{PLAN_TAGS}.rb_cup_ref"], timeout=15)
+        assert d[f"{PLAN_TAGS}.rb_cup_ref"] == pytest.approx(1.0e-9, rel=0.01)
+        press("insert", "inserted")
+        d = tap.wait_for(lambda d: d[f"{PLAN_TAGS}.step"] == "close_out", timeout=20)
+        assert d[f"{PLAN_TAGS}.beam_parked"] is True
+        park = d[f"{PLAN_TAGS}.park_A"]
+        assert park == pytest.approx((23.5 + 0.223) * (27.5 / 52.0) ** 0.5 - 0.223)
+        assert ("ion_beam.beamline.magnet.sp_requested_current", pytest.approx(park), "stage_meter") in \
+            [(t, v, o) for t, v, o in magnet.commands]
+        rec = tap.wait_for(lambda d: d[f"{DOSE}.state"] == "paused", timeout=3)
+        assert rec[f"{DOSE}.rb_fluence"] == pytest.approx(3e12, rel=0.03) and rec[f"{DOSE}.stat_timed"] == 1.0
+        press("close_out", "retracted", magnet_to=FakeMagnet.PEAK_A)
+        d = tap.wait_for(lambda d: d[f"{PLAN_TAGS}.step"] == "done", timeout=20)
+        last = tap.wait_for(lambda d: d[f"{DOSE}.last_record"], timeout=3)[f"{DOSE}.last_record"]
+        assert last["mode"] == "time" and float(last["fluence_cm2"]) == pytest.approx(3e12, rel=0.03)
+    finally:
+        smu.stop()
+        magnet.stop()
+
+
 def test_another_resistor_changes_the_range_and_is_kept_but_not_during_a_dose(stack, world):
     start, tap, client = stack
     world.beam = 100e-9

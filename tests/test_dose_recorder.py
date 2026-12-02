@@ -143,6 +143,59 @@ def test_a_restart_in_the_middle_of_a_dose_comes_back_paused(rec, tmp_path):
     assert row["status"] == "aborted" and "restarted" in row["notes"]
 
 
+def test_a_timed_dose_counts_the_time_at_the_cup_s_current(rec, tmp_path):
+    """Counted by time (an insulating sample): the meter's readings, stale spells and over range don't count; each
+    stretch keeps its rate, the cup read again brackets it; the meter's reading and dark hold again after."""
+    reading = {"I": 30e-9, "valid": True}
+    b = Bench(rec, lambda t: reading["I"], valid=lambda t: reading["valid"])
+    rec.set_dark(1.5e-9, 0.1e-9, 0.0)
+    b.run(1.0)
+    spec = {"spot": "S1", "species": "Cr2-", "atoms_per_ion": 2, "aperture_mm": 1.4, "target_cm2": 1e13}
+    with pytest.raises(ValueError, match="current"):
+        rec.start(spec, b.t, timed=True, gain=None)
+    rec.start(spec, b.t, gain=40e-12, timed=True)
+    t0 = b.t
+    assert rec.s.dark_A == 0.0 and rec.s.timed
+    b.run(t0 + 20.0)
+    reading["valid"] = False                                    # (a stale display: no gap when counted by time)
+    b.run(t0 + 40.0)
+    reading["valid"] = True
+    q = rec.charge(b.t)[0]
+    assert q == pytest.approx(40e-12 * 40.0, rel=2e-3) and rec.s.gap_s == 0.0
+    snap = rec.snapshot(b.t)
+    per_s = 40e-12 / E_CHARGE * 2 / area()
+    assert snap["dose.fluence_cm2"] == pytest.approx(per_s * 40.0, rel=2e-3) and snap["dose.timed"]
+    rec.pause(b.t, now=True)                                    # (parked: the countdown still says what is left)
+    assert rec.snapshot(b.t)["dose.eta_s"] == pytest.approx((1e13 - snap["dose.fluence_cm2"]) / per_s, rel=1e-3)
+    rec.end_gain(36e-12)                                        # the cup read again: 10 % down
+    rec.set_gain(36e-12, b.t)
+    rec.resume(b.t)
+    b.run(t0 + 60.0)
+    r = rec.stop("complete", b.t, now=True)
+    q = 40e-12 * 40.0 + 36e-12 * 20.0
+    assert float(r["charge_uC"]) == pytest.approx(q * 1e6, rel=2e-3) and r["gain"] == ""
+    assert float(r["raw_charge_uC"]) == pytest.approx(float(r["charge_uC"]), rel=1e-9)
+    lo, hi = float(r["fluence_low_cm2"]), float(r["fluence_high_cm2"])
+    assert lo == pytest.approx((36e-12 * 60.0) / E_CHARGE * 2 / area(), rel=2e-3)
+    assert hi == pytest.approx(float(r["fluence_cm2"]), rel=2e-3)
+    assert rec.I == pytest.approx(30e-9) and rec.s.dark_A == pytest.approx(1.5e-9)
+
+
+def test_a_timed_dose_carries_on_through_a_short_restart(rec, tmp_path):
+    b = Bench(rec, lambda t: 0.0)
+    rec.start({"spot": "S2", "aperture_mm": 1.4}, 0.0, gain=1e-9, timed=True)
+    b.run(10.0)
+    rec.save(b.t)
+    again = DoseRecorder(fluence_dir=str(tmp_path), clock=lambda: b.t + 30.0)
+    assert again.restore(b.t + 30.0)
+    assert again.s.state == "running" and again.charge(b.t + 30.0)[0] == pytest.approx(40e-9, rel=1e-2)
+    again.save(b.t + 30.0)
+    late = DoseRecorder(fluence_dir=str(tmp_path), clock=lambda: b.t + 400.0)
+    assert late.restore(b.t + 400.0)                           # (down longer than TIMED_CARRY_S: paused, a gap)
+    assert late.s.state == "paused" and late.s.gap_s == pytest.approx(370.0, abs=1.0)
+    assert late.s.missed_C == pytest.approx(370e-9, rel=1e-2) and late.charge()[0] == pytest.approx(40e-9, rel=1e-2)
+
+
 def test_a_log_that_can_t_be_written_keeps_the_record_aside(rec, tmp_path, monkeypatch):
     """fluence_log.csv open in Excel (which locks it on Windows): the dose still finishes, its record kept."""
     from src.core import dose_recorder

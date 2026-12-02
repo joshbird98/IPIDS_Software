@@ -38,6 +38,17 @@ The steps of a spot (the operator confirms each; a step with nothing to do is pa
 Before the first spot, if the plan has no edge reference: edge_full (the cup's full reading, the stage up) and
 edge_find (lowered to half of it, the caliper reading typed in).
 
+Counted by time (count_by "time"). For a sample that carries no current to the stage (sapphire, any insulator) or
+a stage meter not to be trusted, each dose is counted as the time with the beam on the sample at the Faraday cup's
+current on the spot's peak, read steady just before the stage goes in (its mean over TIMED_CUP_S; beams down to a
+few pA, the SMU resolving far less): fluence = I_cup t / (|q| e) x atoms per ion / area. The dark step is passed
+over. At the target the beam is parked by itself: the service sets the magnet for park_amu (no lease: a recipe
+holding the magnet refuses it, and the operator is asked), the clock stopping as the setpoint goes; if it fails
+the clock runs on from then (the beam is still on the sample), and it is tried again. Measuring the cup again
+(the stage out and back) starts a stretch at the new rate and brackets the last; the closing reading (retracted,
+back on the peak, after the park) brackets the last stretch. The time each spot takes is worked out from its
+beam's latest steady cup reading, or the current the plan expects for it (expected_nA) until there is one.
+
 Parking (park_amu, 27.5 by default). The beam can be parked off the peak (the magnet set for park_amu) whenever
 the stage moves, so it never sweeps across the sample, and for the dark current (a biased stage collects some
 flood even retracted, so its dark is measured with no beam at all). The magnet's setpoint and readback are taken
@@ -71,7 +82,7 @@ from collections import deque
 from dataclasses import asdict, dataclass, field, fields
 from typing import List, Optional
 
-from src.core.dose_recorder import DoseSpec
+from src.core.dose_recorder import E_CHARGE, DoseSpec
 
 log = logging.getLogger("dose_plan")
 
@@ -96,6 +107,14 @@ MAGNET_MEDIAN_S = 1.5       # the readback's median over this long
 MAGNET_SETTLE_S = 1.0       # and held there this long before k is measured
 MAGNET_FRESH_S = 3.0        # the magnet's telemetry older than this: not being read
 MAGNET_GIVE_UP_S = 30.0     # not back on the peak after this long: say so
+TIMED_MIN_CUP_A = 2e-12     # a timed plan's beams: a cup reading down to this is a beam (sub-nA beams on the SMU)
+TIMED_CUP_S = 10.0          # a timed plan's rate: the cup's mean over this long, steady to TIMED_SEM_FRAC (the
+TIMED_SEM_FRAC = 0.02       #   mean's error) with its halves within TIMED_TREND_FRAC of each other
+TIMED_TREND_FRAC = 0.05
+CUP_MEAN_SETTLE_S = 2.0     # the cup's readings this soon after a step began are left out of its mean
+AUTO_TRIES = 3              # the automatic park: tries before the operator is asked to park
+AUTO_RETRY_S = 3.0          # between tries
+AUTO_REPLY_S = 6.0          # a try with no reply after this long has failed (the client gives up at 3 s)
 PLAN_FILE = "dose_plan.json"
 
 
@@ -133,8 +152,36 @@ def fmt_kV(v) -> str:
     return "0 V (bias off)" if v is None or abs(v) < 1e-3 else f"{v:+.2f} kV"
 
 
+def fmt_dur(s) -> str:
+    """A countdown or a time taken: '1:52:03', '4:05' (under an hour), '---'."""
+    if s is None:
+        return "---"
+    s = max(0, int(round(s)))
+    h, rest = divmod(s, 3600)
+    m, sec = divmod(rest, 60)
+    return f"{h}:{m:02d}:{sec:02d}" if h else f"{m}:{sec:02d}"
+
+
+def fmt_hm(s) -> str:
+    """A time worked out ahead: '2 h 37 min', '13 min', '25 s', '---'."""
+    if s is None:
+        return "---"
+    if s < 59.5:
+        return f"{s:.0f} s"
+    m = int(round(s / 60.0))
+    return f"{m // 60} h {m % 60:02d} min" if m >= 60 else f"{m} min"
+
+
+def _whole(s):
+    return None if s is None else float(round(s))
+
+
 def hhmm(t) -> str:
     return time.strftime("%H:%M", time.localtime(t)) if t else ""
+
+
+def hms(t) -> str:
+    return time.strftime("%H:%M:%S", time.localtime(t)) if t else ""
 
 
 def _median(vals):
@@ -156,6 +203,9 @@ class Spot:
     notes: str = ""
     species: str = ""               # its own beam, if not the plan's (a SIMS standard, say)
     mass_amu: Optional[float] = None    # and that beam's mass (for the park current)
+    atoms_per_ion: Optional[int] = None     # atoms counted per ion of its beam, if not the plan's (2 for Cr2-)
+    beam_keV: Optional[float] = None    # its ions' energy at 0 V, if not the plan's (another extraction voltage)
+    expected_nA: Optional[float] = None     # the cup current expected on its peak (its time, until it is read)
     status: str = "pending"         # pending, active, done, skipped, aborted
     record_id: str = ""
     result: dict = field(default_factory=dict)
@@ -166,7 +216,8 @@ class Spot:
         return abs(self.bias_kV) > 1e-3
 
 
-DEFINITION = ("name", "distance_mm", "bias_kV", "target_cm2", "spot_mm", "notes", "species", "mass_amu")
+DEFINITION = ("name", "distance_mm", "bias_kV", "target_cm2", "spot_mm", "notes", "species", "mass_amu",
+              "atoms_per_ion", "beam_keV", "expected_nA")
 
 
 @dataclass
@@ -193,7 +244,30 @@ class Plan:
     sample_h_mm: float = 10.0           # (height: from the edge reference, its bottom edge, to its top edge)
     beam_x_mm: Optional[float] = None   # where the beam crosses the sample, from its left edge (None: the middle)
     reach_mm: Optional[float] = None    # how far up the sample (from its bottom edge) the stage can bring the beam
+    count_by: str = "meter"             # "meter": the stage current; "time": time x the cup's current (see above)
     spots: List[Spot] = field(default_factory=list)
+
+    @property
+    def timed(self) -> bool:
+        return self.count_by == "time"
+
+    def atoms(self, spot: Spot) -> int:
+        return int(spot.atoms_per_ion or self.atoms_per_ion)
+
+    def ion_keV(self, spot: Spot) -> float:
+        """The spot's ions' energy with the stage at 0 V."""
+        return float(spot.beam_keV or self.beam_energy_keV)
+
+    def area_cm2(self, spot: Spot) -> float:
+        """The area the fluence is counted on."""
+        d = float(self.aperture_mm) * self.count_m(spot) / 10.0
+        return d * d if self.shape == "square" else math.pi * d * d / 4.0
+
+    def seconds(self, spot: Spot, I_A) -> Optional[float]:
+        """The beam time the spot's target takes at a beam current of I_A (None if that isn't known)."""
+        if not I_A or I_A <= 0:
+            return None
+        return spot.target_cm2 * self.area_cm2(spot) * self.charge_per_ion * E_CHARGE / (self.atoms(spot) * I_A)
 
     def caliper(self, spot: Spot) -> Optional[float]:
         if self.edge_caliper_mm is None:
@@ -204,7 +278,7 @@ class Plan:
         """The spot's size on the sample over the aperture's: its own diameter if given, else the lens model's."""
         if spot.spot_mm:
             return float(spot.spot_mm) / float(self.aperture_mm)
-        return magnification(spot.bias_kV, self.beam_energy_keV, self.charge_per_ion)
+        return magnification(spot.bias_kV, self.ion_keV(spot), self.charge_per_ion)
 
     def count_m(self, spot: Spot) -> float:
         """The size the fluence is counted on, over the aperture's: 1 (the aperture's area) unless the plan counts
@@ -222,10 +296,10 @@ class Plan:
         return float(self.aperture_mm) * max(1.0, self.model_m(spot))
 
     def energy_keV(self, spot: Spot) -> float:
-        return float(self.beam_energy_keV) + self.charge_per_ion * spot.bias_kV
+        return self.ion_keV(spot) + self.charge_per_ion * spot.bias_kV
 
     def spec(self, spot: Spot) -> dict:
-        return asdict(DoseSpec(spot=spot.name, species=spot.species or self.species, atoms_per_ion=self.atoms_per_ion,
+        return asdict(DoseSpec(spot=spot.name, species=spot.species or self.species, atoms_per_ion=self.atoms(spot),
                                charge_per_ion=self.charge_per_ion, aperture_mm=self.aperture_mm,
                                magnification=self.count_m(spot), shape=self.shape, target_cm2=spot.target_cm2,
                                bias_kV=spot.bias_kV, notes=spot.notes))
@@ -291,6 +365,7 @@ def check_plan(value, old: Optional[Plan] = None):
     p.beam_x_mm = _num(value, "beam_x_mm", None, 0.0, p.sample_w_mm, "where the beam crosses the sample",
                        allow_none=True)
     p.reach_mm = _num(value, "reach_mm", None, 0.5, 500.0, "how far up the sample the stage reaches", allow_none=True)
+    p.count_by = "time" if str(value.get("count_by") or "").strip() == "time" else "meter"
     if p.park_amu is not None and abs(p.park_amu - p.mass_amu) < 0.1:
         raise PlanError(f"parking at {p.park_amu:g} amu is on the {p.mass_amu:g} amu peak itself")
     spots = value.get("spots")
@@ -306,17 +381,27 @@ def check_plan(value, old: Optional[Plan] = None):
         if name in names:
             raise PlanError(f"two spots are called '{name}'")
         names.add(name)
+        atoms = _num(d, "atoms_per_ion", None, 1, 50, f"spot {name}'s atoms per ion", allow_none=True)
+        if atoms is not None and abs(atoms - round(atoms)) > 1e-9:
+            raise PlanError(f"spot {name}'s atoms per ion must be a whole number (not {atoms:g})")
         s = Spot(name=name,
                  distance_mm=_num(d, "distance_mm", None, 0.0, 500.0, f"spot {name}'s distance from the edge"),
                  bias_kV=_num(d, "bias_kV", 0.0, -60.0, 60.0, f"spot {name}'s bias"),
                  target_cm2=_num(d, "target_cm2", None, 1e6, 1e21, f"spot {name}'s target fluence"),
                  spot_mm=_num(d, "spot_mm", None, 0.01, 100.0, f"spot {name}'s diameter", allow_none=True),
                  notes=str(d.get("notes") or "")[:200], species=str(d.get("species") or "").strip()[:40],
-                 mass_amu=_num(d, "mass_amu", None, 0.5, 500.0, f"spot {name}'s mass", allow_none=True))
+                 mass_amu=_num(d, "mass_amu", None, 0.5, 500.0, f"spot {name}'s mass", allow_none=True),
+                 atoms_per_ion=None if atoms is None else int(round(atoms)),
+                 beam_keV=_num(d, "beam_keV", None, 0.1, 500.0, f"spot {name}'s beam energy at 0 V", allow_none=True),
+                 expected_nA=_num(d, "expected_nA", None, 1e-6, 1e6, f"spot {name}'s expected current (nA)",
+                                  allow_none=True))
         try:
             p.model_m(s)
         except ValueError as e:
             raise PlanError(f"spot {name}: {e}") from None
+        mass = s.mass_amu or p.mass_amu
+        if p.park_amu is not None and abs(p.park_amu - mass) < 0.1:
+            raise PlanError(f"spot {name}: parking at {p.park_amu:g} amu is on its {mass:g} amu peak itself")
         p.spots.append(s)
     if old is not None and not value.get("reset_progress"):
         before = {s.name: s for s in old.spots}
@@ -337,6 +422,9 @@ def plan_warnings(p: Plan) -> list:
         out.append("no species given (it goes in each spot's record)")
     if p.edge_caliper_mm is None:
         out.append("no edge reference yet: the plan starts by finding it")
+    if p.timed and p.park_amu is None:
+        out.append("counted by time with no parking: nothing takes the beam off a spot at its end, so be there when "
+                   "each is due (or set a mass to park at)")
     spots = p.spots
     for a, b in zip(spots, spots[1:]):
         if b.distance_mm > a.distance_mm:
@@ -410,6 +498,10 @@ class PlanRunner:
         self.mag = None                 # {"sp", "rb", "t"} the magnet's telemetry
         self.mag_hist = deque()         # (t, readback) over the last few seconds
         self.peak = None                # {"sp", "rb", "t"} the magnet when the operator confirmed the peak
+        self.on_peak_since = None       # since when the magnet's readback has been on the peak's (None: it isn't)
+        self.rate = None                # {"I", "t"} (counted by time) the cup's current the clock counts now
+        self.last_cup = {}              # species -> {"I", "t"}: the cup's latest steady reading on that beam's peak
+        self.auto = None                # (counted by time) the automatic park at the target: {"state", ...}
         self.load()
 
     # ------------------------------------------------------------------ the plan
@@ -422,7 +514,11 @@ class PlanRunner:
     @property
     def mode(self) -> str:
         sp = self.spot
-        return "" if sp is None else ("ratio" if sp.biased else "direct")
+        return "" if sp is None else ("time" if self.plan.timed else "ratio" if sp.biased else "direct")
+
+    @property
+    def timed(self) -> bool:
+        return self.plan is not None and self.plan.timed
 
     def set_plan(self, value, t=None) -> list:
         """Replace the plan (the progress of spots of the same name kept). Returns the warnings.
@@ -443,13 +539,17 @@ class PlanRunner:
         cur = self.spot if self.running else None
         at = old.spots[self.stage_at].name if (old and self.stage_at is not None and self.stage_at < len(old.spots)) \
             else None
+        if old is not None and p.count_by != old.count_by and self._dosing():
+            raise PlanError("a dose is under way: how the plan counts (the stage meter or time) can't change until "
+                            "it ends")
         if cur is not None:
             new = next((s for s in p.spots if s.name == cur.name), None)
             if new is None:
                 raise PlanError(f"spot {cur.name} is under way: it can't be taken out of the plan (skip or abort it "
                                 f"first)")
             same = (abs(new.distance_mm - cur.distance_mm) < 1e-9 and abs(new.bias_kV - cur.bias_kV) < 1e-9 and
-                    new.spot_mm == cur.spot_mm and new.species == cur.species and new.mass_amu == cur.mass_amu)
+                    new.spot_mm == cur.spot_mm and new.species == cur.species and new.mass_amu == cur.mass_amu and
+                    new.atoms_per_ion == cur.atoms_per_ion and new.beam_keV == cur.beam_keV)
             if not same and self.step not in ("retract", "bias"):
                 raise PlanError(f"spot {cur.name} is under way: its place, bias, size and beam can't change now "
                                 f"(its target and notes can; or skip it and add it again changed)")
@@ -566,28 +666,65 @@ class PlanRunner:
             return self.cup[-1][1]
         return None
 
+    def _cup_since(self, t):
+        """The cup's readings count from the step's start, and, in the steps that follow this spot's peak, from the
+        magnet's arrival on the peak where it is read: none while it is off the peak (on its way back from parking)."""
+        if self.step not in ("insert", "recal_insert", "close_fc"):
+            return self.step_t
+        at = self.at_peak(t)
+        if at is False:
+            return t
+        if at and self.on_peak_since is not None:
+            return max(self.step_t or self.on_peak_since, self.on_peak_since)
+        return self.step_t
+
+    def min_cup(self) -> float:
+        """A cup reading below this is no beam (a plan counted by time goes down to a few pA)."""
+        return TIMED_MIN_CUP_A if self.timed else MIN_CUP_A
+
     def cup_steady(self, t, since=None):
         """The cup's mean over the last CUP_S if it is a beam and steady (and all of it after since), else None.
         Steady means not moving, not quiet: a sputter source's beam jitters by a few percent from reading to reading,
-        which the mean averages out; a stage cutting into the beam, or a magnet still slewing, moves it."""
-        t0 = t - CUP_S
+        which the mean averages out; a stage cutting into the beam, or a magnet still slewing, moves it. Counted by
+        time, the mean is the dose's rate: over TIMED_CUP_S, to TIMED_SEM_FRAC and TIMED_TREND_FRAC."""
+        window, sem, drift, need = ((TIMED_CUP_S, TIMED_SEM_FRAC, TIMED_TREND_FRAC, 10) if self.timed else
+                                    (CUP_S, SEM_FRAC, TREND_FRAC, 6))
+        t0 = t - window
         if since is not None and since > t0:
             return None
         pts = [(tt, I) for tt, I in self.cup if tt >= t0]
-        if len(pts) < 6 or t - self.cup[-1][0] > CUP_FRESH_S:
+        if len(pts) < need or t - self.cup[-1][0] > CUP_FRESH_S:
             return None
         vals = [I for _, I in pts]
         n = len(vals)
         mean = sum(vals) / n
-        if mean < MIN_CUP_A:
+        if mean < self.min_cup():
             return None
         sd = (sum((v - mean) ** 2 for v in vals) / (n - 1)) ** 0.5
-        first = [I for tt, I in pts if tt < t0 + CUP_S / 2]
-        second = [I for tt, I in pts if tt >= t0 + CUP_S / 2]
+        first = [I for tt, I in pts if tt < t0 + window / 2]
+        second = [I for tt, I in pts if tt >= t0 + window / 2]
         if len(first) < 3 or len(second) < 3:
             return None
         trend = abs(sum(second) / len(second) - sum(first) / len(first))
-        return mean if (sd / n ** 0.5 <= SEM_FRAC * mean and trend <= TREND_FRAC * mean) else None
+        return mean if (sd / n ** 0.5 <= sem * mean and trend <= drift * mean) else None
+
+    def cup_mean(self, t, since=None):
+        """{"I", "sem", "n", "s"}: the cup's mean over the last TIMED_CUP_S (or since the step began, its first
+        CUP_MEAN_SETTLE_S left out), steady or not; None if it isn't a beam or there are too few readings. For a beam
+        too noisy ever to pass as steady."""
+        t0 = t - TIMED_CUP_S
+        if since is not None:
+            t0 = max(t0, since + CUP_MEAN_SETTLE_S)
+        pts = [(tt, I) for tt, I in self.cup if tt >= t0]
+        if len(pts) < 5 or t - self.cup[-1][0] > CUP_FRESH_S or pts[-1][0] - pts[0][0] < 3.0:
+            return None
+        vals = [I for _, I in pts]
+        n = len(vals)
+        mean = sum(vals) / n
+        if mean < self.min_cup():
+            return None
+        sd = (sum((v - mean) ** 2 for v in vals) / (n - 1)) ** 0.5
+        return {"I": mean, "sem": sd / n ** 0.5, "n": n, "s": pts[-1][0] - pts[0][0]}
 
     def stage_median(self, t0, t1):
         vals = [I for tt, I in self.st if t0 <= tt <= t1]
@@ -617,6 +754,9 @@ class PlanRunner:
             step = "bias"
         if step == "bias" and sp is not None and self.bias_kV is not None and abs(self.bias_kV - sp.bias_kV) < 0.005:
             step = "peak"
+        if step == "dark" and sp is not None and self.timed:
+            self.dark = {"A": 0.0, "sd": None, "t": t, "bias": sp.bias_kV, "how": "counted by time: none needed"}
+            step = "insert"
         if step == "dark" and sp is not None and not sp.biased:
             self.dark = {"A": 0.0, "sd": None, "t": t, "bias": 0.0, "how": "unbiased: none subtracted"}
             step = "insert"
@@ -629,7 +769,7 @@ class PlanRunner:
         self.i = k
         self.spot.status = "active"
         self.notes, self.cups = [], []
-        self.cal = self.cal_job = self.end = None
+        self.cal = self.cal_job = self.end = self.rate = self.auto = None
         self.prompt, self.drift, self.attention = "", None, ""
         self._goto("retract", t)
 
@@ -690,7 +830,7 @@ class PlanRunner:
             sp.status = "aborted"
         elif sp is not None and sp.status == "active":
             sp.status = "pending"
-        self.running, self.cal_job = False, None
+        self.running, self.cal_job, self.auto = False, None, None
         self.event(f"Spot plan '{self.plan.name}' {why}")
         self._goto("idle", t)
         return "plan stopped"
@@ -701,15 +841,20 @@ class PlanRunner:
         cal = p.caliper(sp)
         meta.update({"source": "plan", "plan": p.name, "mode": self.mode, "distance_mm": f"{sp.distance_mm:.3f}",
                      "caliper_mm": "" if cal is None else f"{cal:.3f}", "passes": sp.passes,
-                     "fc_nA": "; ".join(f"{I * 1e9:.2f}" for I in self.cups),
+                     "fc_nA": "; ".join(f"{I * 1e9:.4g}" for I in self.cups),
                      "closing_check_pct": "" if closing is None else f"{closing:+.2f}"})
         if p.count_m(sp) == 1.0 and not sp.spot_mm and sp.biased:
             self.rec.s.notes.append(f"counted per aperture area (M = 1); the lens model's M is {p.model_m(sp):.3f}: "
                                     f"the fluence on the spot is the one counted / M^2")
+        if self.rec.s.timed:
+            self.rec.s.notes.append("counted by time: the beam time x the cup's current read before (fc_nA), not on "
+                                    "the stage meter")
         for n in self.notes:
             self.rec.s.notes.append(n)
-        sp.result = dict(sp.result, closing_check_pct=closing, cups_nA=[round(I * 1e9, 3) for I in self.cups],
-                         k=[round(g["k"], 5) for g in self.rec.s.gsegs if g.get("k") is not None])
+        ks = [g["k"] for g in self.rec.s.gsegs if g.get("k") is not None]
+        sp.result = dict(sp.result, closing_check_pct=closing, cups_nA=[round(I * 1e9, 4) for I in self.cups],
+                         k=[] if self.rec.s.timed else [round(k, 5) for k in ks],
+                         rates_nA=[round(k * 1e9, 4) for k in ks] if self.rec.s.timed else [])
         return self.rec.stop(status, t, note=note, meta=meta, now=now)
 
     def on_record(self, rec: dict):
@@ -720,7 +865,7 @@ class PlanRunner:
             if s.record_id and s.record_id == rec.get("record_id"):
                 s.result = dict(s.result, fluence_cm2=rec.get("fluence_cm2"), charge_uC=rec.get("charge_uC"),
                                 status=rec.get("status"), low_cm2=rec.get("fluence_low_cm2"),
-                                high_cm2=rec.get("fluence_high_cm2"),
+                                high_cm2=rec.get("fluence_high_cm2"), beam_s=rec.get("beam_s"),
                                 end=rec.get("end"))
                 self.save()
 
@@ -796,12 +941,14 @@ class PlanRunner:
             raise PlanError("the beam is parked already")
         sp = self.spot
         if self._dosing() and self.stage == "inserted" and self.rec.s.state == "running":
-            self._coming_out(t)                 # (the stage's reading just before: for k on the way out)
+            if not self.timed:
+                self._coming_out(t)             # (the stage's reading just before: for k on the way out)
             self.stage = "inserted"
-            self.rec.pause(t)
+            self.rec.pause(t, now=self.timed)   # (counted by time: the clock stops at the press, no meter lag)
         if self.step in ("insert", "recal_insert") and self.cup_ref is not None:
             self.cup_ref = dict(self.cup_ref, frozen=True)
         self.beam_parked = True
+        self.auto = None
         self._note(f"beam parked: magnet {I_park:.3f} A ({self.plan.park_amu:g} amu)", event=False)
         if self.step == "recal_retract":
             self._goto("recal_out", t)
@@ -971,19 +1118,55 @@ class PlanRunner:
                 return d
         return None
 
+    def _remember_cup(self, sp, I, t):
+        """The cup's steady reading on the spot's beam: the time the spots of that beam take is worked out from it."""
+        self.last_cup[sp.species or self.plan.species] = {"I": float(I), "t": t}
+
+    def _use_cup_mean(self, t):
+        """(Counted by time) the cup's mean taken as its reading, steady or not: a beam too noisy to pass as steady."""
+        if not self.timed:
+            raise PlanError("only a plan counted by time takes the cup's mean as it is")
+        if self.cup_ref is not None:
+            raise PlanError("the cup's reading is steady already")
+        m = self.cup_mean(t, since=self._cup_since(t))
+        if m is None:
+            raise PlanError("not enough cup readings yet (or no beam)")
+        self.cup_ref = {"I": m["I"], "t": t, "sem": m["sem"], "mean_of_s": m["s"]}
+        self._note(f"the cup's mean over {m['s']:.0f} s taken as its reading: {fmt_A(m['I'])} ± "
+                   f"{100 * m['sem'] / m['I']:.1f} % (not steady)", severity="WARNING")
+        return m
+
     def _act_insert(self, action, value, t):
         sp, p = self.spot, self.plan
         if action == "back":
-            self._goto("dark" if sp.biased else "peak", t)
+            self._goto("dark" if (sp.biased and not p.timed) else "peak", t)
             return "back"
+        if action == "use_cup_mean":
+            m = self._use_cup_mean(t)
+            return f"the cup's mean {fmt_A(m['I'])} taken"
         if action != "inserted":
             self._bad(action)
+        if p.timed and self.cup_ref is None:
+            raise PlanError("no steady cup reading yet: the clock counts the cup's current")
         if sp.biased and self.cup_ref is None:
             raise PlanError("no steady cup reading yet: k can't be measured without it")
         self.stage, self.stage_at = "inserted", self.i
         self._sweep(sp)
         if self.cup_ref is not None:
             self.cups.append(self.cup_ref["I"])
+            self._remember_cup(sp, self.cup_ref["I"], t)
+        if p.timed:
+            I = self.cup_ref["I"]
+            self.rate = {"I": I, "t": self.cup_ref["t"]}
+            self.rec.start(p.spec(sp), t, gain=I, timed=True)
+            sp.record_id = self.rec.s.record_id
+            self.cal = self.cal_job = None
+            self._note(f"stage in at caliper {p.caliper(sp):.2f} mm, the clock started at the cup's {fmt_A(I)}: "
+                       f"{fmt_hm(p.seconds(sp, I))} to the target")
+            if self.beam_parked:
+                self._unpark(t)
+            self._goto("dose", t)
+            return "dose started (counted by time)"
         self.rec.start(p.spec(sp), t, dark_A=self.dark_A(), dark_sd_A=(self.dark or {}).get("sd"),
                        gain=None if sp.biased else 1.0)
         sp.record_id = self.rec.s.record_id
@@ -1002,6 +1185,11 @@ class PlanRunner:
     def _act_dose(self, action, value, t):
         sp = self.spot
         if action == "recalibrate":
+            if self.timed:
+                if self.beam_parked:
+                    raise PlanError("the beam is parked: back to the peak first, or retract and read the cup")
+                self._goto("recal_retract", t)
+                return "measuring the cup again"
             if not sp.biased:
                 raise PlanError("an unbiased spot is counted on the stage current itself: no k to measure")
             if self.cal_job is not None:
@@ -1021,7 +1209,7 @@ class PlanRunner:
         if action != "retracting":
             self._bad(action)
         self._coming_out(t)
-        self.rec.pause(t)
+        self.rec.pause(t, now=self.timed)
         self._goto("recal_out", t)
         return "dose pausing"
 
@@ -1041,12 +1229,32 @@ class PlanRunner:
 
     def _act_recal_insert(self, action, value, t):
         sp = self.spot
+        if action == "use_cup_mean":
+            m = self._use_cup_mean(t)
+            return f"the cup's mean {fmt_A(m['I'])} taken"
         if action != "inserted":
             self._bad(action)
         if self.cup_ref is None:
             raise PlanError("no steady cup reading yet")
         I_fc = self.cup_ref["I"]
         self.cups.append(I_fc)
+        self._remember_cup(sp, I_fc, t)
+        if self.timed:
+            old = self.rate["I"] if self.rate else None
+            self.rec.end_gain(I_fc, {"I_fc_nA": I_fc * 1e9})       # (the stretch before: its rate going out)
+            self.rec.set_gain(I_fc, t, {"I_fc_nA": I_fc * 1e9})    # (a new stretch at the new rate)
+            self.rate = {"I": I_fc, "t": self.cup_ref["t"]}
+            self.stage, self.stage_at = "inserted", self.i
+            self._sweep(sp)
+            self.rec.resume(t)
+            if self.beam_parked:
+                self._unpark(t)
+            self.prompt = ""
+            self._note(f"stage back in: cup {fmt_A(I_fc)}" +
+                       (f" (was {fmt_A(old)}, {100 * (I_fc / old - 1):+.1f} %)" if old else "") +
+                       ": the clock carries on at it")
+            self._goto("dose", t)
+            return "back in: the clock carries on"
         k_end = self._k(I_fc, self.end)
         if k_end is not None:
             self.rec.end_gain(k_end, {"I_fc_nA": I_fc * 1e9, "I_stage_nA": self.end["I"] * 1e9})
@@ -1076,12 +1284,14 @@ class PlanRunner:
             if not self.plan.closing_check:
                 raise PlanError("the plan has no closing check: park the beam")
             self._coming_out(t)
-            self.rec.pause(t)
+            self.rec.pause(t, now=self.timed)
+            self.auto = None
             self._goto("close_out", t)
             return "dose pausing"
         if action == "parked":
             self.beam_parked = True
-            self._stop_dose(t, "complete", note="beam parked at the target")
+            self.auto = None
+            self._stop_dose(t, "complete", note="beam parked at the target", now=self.timed)
             sp.status = "done"
             self._note("target reached, beam parked: done")
             self._next(t)
@@ -1100,6 +1310,10 @@ class PlanRunner:
         return "stage retracted"
 
     def _act_close_fc(self, action, value, t):
+        if action == "use_cup_mean":
+            m = self._use_cup_mean(t)
+            self._close_spot(t, m["I"])
+            return f"closed on the cup's mean {fmt_A(m['I'])}"
         if action != "skip_check":
             self._bad(action)
         self._close_spot(t, None)
@@ -1108,7 +1322,13 @@ class PlanRunner:
     def _close_spot(self, t, I_fc):
         sp = self.spot
         closing = None
-        if I_fc is not None:
+        if I_fc is not None and self.timed:
+            self.cups.append(I_fc)
+            self._remember_cup(sp, I_fc, t)
+            if self.rate and I_fc > 0:
+                closing = 100.0 * (self.rate["I"] / I_fc - 1.0)     # (the rate counted against the cup at the end)
+            self.rec.end_gain(I_fc, {"I_fc_nA": I_fc * 1e9})       # (brackets the last stretch)
+        elif I_fc is not None:
             self.cups.append(I_fc)
             gain = self.cal["k"] if (sp.biased and self.cal) else 1.0
             net = None if self.end is None or self.end.get("I") is None else self.end["I"] - self.dark_A()
@@ -1139,8 +1359,9 @@ class PlanRunner:
         if not self.rec.active:
             raise PlanError("its dose is no longer there (see the log): abort the spot")
         self.stage, self.stage_at = "inserted", self.i
-        self.rec.resume(t)
-        if sp.biased:
+        if not self.beam_parked:                # (parked: Back to the peak carries on)
+            self.rec.resume(t)
+        if sp.biased and not self.timed:
             self.prompt = "the service restarted during the dose: measure k again"
         self._note("carried on after a restart")
         target_reached = self._fluence_reached(t)
@@ -1157,7 +1378,12 @@ class PlanRunner:
         t = self.clock() if t is None else t
         if not self.running:
             return
-        steady = self.cup_steady(t, since=self.step_t) if not self.beam_parked else None
+        at = self.at_peak(t)
+        if at is False:
+            self.on_peak_since = None
+        elif at and self.on_peak_since is None:
+            self.on_peak_since = t
+        steady = self.cup_steady(t, since=self._cup_since(t)) if not self.beam_parked else None
         if self.step in ("insert", "recal_insert", "edge_full") and steady is not None:
             self.cup_ref = {"I": steady, "t": t}
         if self.step == "close_fc" and steady is not None:
@@ -1183,8 +1409,16 @@ class PlanRunner:
                 self.prompt = ""
                 self._note(f"target {self.spot.target_cm2:.3g} cm-2 reached")
                 self._goto("target", t)
+                if self.timed:
+                    self._auto_park_begin(t)
                 return
             self._watch(t)
+        if self.timed and self.step == "target" and self.auto is None and self._dosing() and \
+                self.rec.s.state == "running" and not self.beam_parked:
+            self._auto_park_begin(t)            # (back from a restart at the target)
+        a = self.auto
+        if a is not None and a.get("state") == "sent" and t > a["t_sent"] + AUTO_REPLY_S:
+            self.magnet_reply(a.get("id"), False, "no reply from the magnet's service", t)
         if self.step in ("dose", "recal_retract", "recal_out", "recal_insert", "target", "close_out", "close_fc") \
                 and not self.rec.active:
             sp = self.spot                      # (its dose ended some other way)
@@ -1250,8 +1484,15 @@ class PlanRunner:
                                                   "the stage reads over 20 times the cup: is the bias as planned?"))
 
     def _watch(self, t):
-        """The stage current against its value when k was measured; and the time since."""
+        """The stage current against its value when k was measured; and the time since. Counted by time: the time
+        since the cup was read (recal_min)."""
         sp, cal, p = self.spot, self.cal, self.plan
+        if p.timed:
+            if not p.recal_min or self.rate is None or self.rec.s.state != "running" or t < self.snooze_until:
+                return
+            if t - self.rate["t"] > 60.0 * p.recal_min:
+                self.prompt = f"{(t - self.rate['t']) / 60:.0f} min since the cup was read"
+            return
         if not sp.biased or cal is None or self.cal_job is not None or self.rec.s.state != "running":
             return
         m, n = self.stage_median(max(t - DRIFT_S, cal["t"]), t)
@@ -1268,6 +1509,116 @@ class PlanRunner:
         elif not self.prompt.startswith("the service restarted"):
             self.prompt = ""
 
+    # ------------------------------------------------------------------ the automatic park (counted by time)
+    def _auto_park_begin(self, t):
+        """A dose counted by time at its target: the beam is to be parked from here (the service sends the magnet's
+        setpoint: magnet_request, magnet_sent, magnet_reply)."""
+        I_park = self.park_current()
+        if I_park is None:
+            why = "parking is off in the plan" if not self.plan.park_amu else "no peak was taken from the magnet"
+            self.auto = {"state": "none", "reason": why}
+            self.attention = f"target reached: take the beam off the sample now ({why}, so it isn't parked by itself)"
+            self._note(f"target reached, not parked by itself: {why}", severity="WARNING")
+            return
+        self.auto = {"state": "send", "amps": I_park, "t": t, "tries": 0, "id": None, "t_sent": None, "next_t": t,
+                     "reason": ""}
+
+    def magnet_request(self, t) -> Optional[float]:
+        """The magnet's current the service is to send now for the automatic park (None: nothing to send)."""
+        a = self.auto
+        if a is None or a.get("state") != "send" or t < a.get("next_t", 0.0):
+            return None
+        return float(a["amps"])
+
+    def magnet_sent(self, cmd_id, t):
+        """The service has sent the setpoint (cmd_id: the command's id): the clock stops now, and runs on from now
+        if the magnet refuses it."""
+        a = self.auto
+        if a is None or a.get("state") != "send":
+            return
+        a.update(state="sent", id=cmd_id, t_sent=t, tries=a["tries"] + 1)
+        if self._dosing() and self.rec.s.state == "running":
+            self.rec.pause(t, now=True)
+        self.save()
+
+    def magnet_reply(self, cmd_id, ok, reason, t):
+        """The magnet's service's answer to the automatic park."""
+        a = self.auto
+        if a is None or a.get("state") != "sent" or a.get("id") != cmd_id:
+            return
+        if ok:
+            self.auto = None
+            self.beam_parked = True
+            self.attention = ""
+            text = f"beam parked by itself at {hms(a['t_sent'])} (magnet {a['amps']:.3f} A, {self.plan.park_amu:g} amu)"
+            sp = self.spot
+            if self.step == "target" and self._dosing():
+                if self.plan.closing_check:
+                    self._note(text + ": the closing cup reading next")
+                    self._goto("close_out", t)
+                else:
+                    self._stop_dose(a["t_sent"], "complete", note="beam parked by itself at the target", now=True)
+                    sp.status = "done"
+                    self._note(text + ": done")
+                    self._next(t)
+            else:
+                self._note(text)
+                self.save()
+            return
+        if self._dosing() and self.rec.s.state == "paused":     # (the beam is still on the sample: counted)
+            self.rec.resume(a["t_sent"])
+        last = a["tries"] >= AUTO_TRIES
+        a.update(state="failed" if last else "send", next_t=t + AUTO_RETRY_S, reason=str(reason or "refused"))
+        if last:
+            self.attention = (f"the beam couldn't be parked by itself ({a['reason']}): it is still on the sample, "
+                              f"and counted - park it NOW")
+        else:
+            self.attention = f"the automatic park failed ({a['reason']}): trying again"
+        self._note(f"automatic park, try {a['tries']} of {AUTO_TRIES}, failed: {a['reason']}",
+                   severity="ERROR" if last else "WARNING")
+        self.save()
+
+    def time_basis(self, sp) -> tuple:
+        """(A, how) the beam current a spot's time is worked out at: its beam's latest steady cup reading, else the
+        current the plan expects for it; (None, '') if neither."""
+        last = self.last_cup.get(sp.species or self.plan.species)
+        if last:
+            return last["I"], f"the cup at {hhmm(last['t'])}"
+        if sp.expected_nA:
+            return sp.expected_nA * 1e-9, "the plan's guess"
+        return None, ""
+
+    def spot_times(self, t) -> dict:
+        """name -> {"s": the beam time it takes (or took), "left": what is left of it, "I": the current that is
+        worked out at, "how"}; the spot under way from its dose."""
+        p, out = self.plan, {}
+        if p is None:
+            return out
+        for k, s in enumerate(p.spots):
+            if s.status == "done":
+                try:
+                    took = float(s.result.get("beam_s"))
+                except (TypeError, ValueError):
+                    took = None
+                out[s.name] = {"s": took, "left": 0.0, "I": None, "how": "taken"}
+            elif s.status in ("skipped", "aborted"):
+                out[s.name] = {"s": None, "left": None, "I": None, "how": ""}
+            elif self.running and k == self.i and self._dosing():
+                snap = self.rec.snapshot(t)
+                left = snap.get("dose.eta_s")
+                done_s = snap.get("dose.beam_s") or 0.0
+                I = self.rate["I"] if (self.timed and self.rate) else snap.get("dose.rate_nA") and \
+                    snap["dose.rate_nA"] * 1e-9
+                if snap.get("dose.target_reached"):
+                    left = 0.0
+                out[s.name] = {"s": None if left is None else done_s + left, "left": left, "I": I or None,
+                               "how": "the dose's rate", "done_s": done_s, "progress": snap.get("dose.progress")}
+            else:
+                I, how = self.time_basis(s)
+                secs = p.seconds(s, I)
+                out[s.name] = {"s": secs, "left": secs, "I": I, "how": how}
+        return out
+
     # ------------------------------------------------------------------ what the panel shows
     def beam_at_mm(self) -> Optional[float]:
         """Where the beam meets the sample, from its edge (mm), as far as the operator's presses tell: the spot the
@@ -1280,7 +1631,10 @@ class PlanRunner:
         return 0.0 if self.stage == "edge" else None
 
     def beam_now(self, t):
-        """The beam current inferred now (A): the stage's latest reading, dark subtracted, times k."""
+        """The beam current inferred now (A): the stage's latest reading, dark subtracted, times k (counted by time:
+        the cup's current the clock counts)."""
+        if self.timed:
+            return self.rate["I"] if (self.rate and self.spot is not None) else None
         if not self.st or t - self.st[-1][0] > 5.0 or self.spot is None:
             return None
         gain = self.cal["k"] if (self.spot.biased and self.cal) else (1.0 if not self.spot.biased else None)
@@ -1333,23 +1687,45 @@ class PlanRunner:
                 return base + ": back to the peak", peak_sp
             return base, None
 
+        floor = self.min_cup()
+
         def cup_value(ref_needed):
             if self.beam_parked:
                 if ref_needed and self.cup_ref is not None:
                     value("Cup", f"{fmt_A(self.cup_ref['I'])} steady, taken before parking", "ok")
                 else:
                     value("Cup", f"{fmt_A(cup_now)} (the beam parked)" if cup_now is not None else "beam parked")
-            elif self.cup_in is False and (cup_now is None or cup_now < MIN_CUP_A):
+            elif self.cup_in is False and (cup_now is None or cup_now < floor):
                 value("Cup", "OUT (the PLC says): insert it", "fault")
             elif cup_now is None:
                 value("Cup", "not read (SMU)", "fault")
             elif ref_needed and self.cup_ref is not None:
-                value("Cup", f"{fmt_A(self.cup_ref['I'])} steady", "ok")
+                value("Cup", f"{fmt_A(self.cup_ref['I'])} " + ("(a mean, not steady)" if self.cup_ref.get("sem")
+                                                              else "steady"), "ok")
             elif ref_needed:
-                value("Cup", f"{fmt_A(cup_now)}: waiting for it to be steady",
-                      "warn" if cup_now < MIN_CUP_A else None)
+                what = "the closing reading" if step == "close_fc" else "the rate"
+                value("Cup", f"{fmt_A(cup_now)}: waiting for it to be steady" +
+                      (f" (its mean over {TIMED_CUP_S:g} s is {what})" if self.timed else ""),
+                      "warn" if cup_now < floor else None)
             else:
-                value("Cup", fmt_A(cup_now), "warn" if cup_now < MIN_CUP_A else None)
+                value("Cup", fmt_A(cup_now), "warn" if cup_now < floor else None)
+
+        def mean_button():
+            """(Counted by time) take the cup's mean as it is, for a beam too noisy to pass as steady."""
+            if self.timed and self.cup_ref is None and not self.beam_parked and self.step_t is not None and \
+                    t - self.step_t > TIMED_CUP_S + CUP_MEAN_SETTLE_S:
+                m = self.cup_mean(t, since=self._cup_since(t))
+                if m is not None:
+                    button("use_cup_mean", f"Use the mean: {fmt_A(m['I'])} ± {100 * m['sem'] / m['I']:.1f} %",
+                           tip=f"The cup's mean over the last {m['s']:.0f} s, taken as its reading though it isn't "
+                               f"steady (a noisy beam): it goes in the record")
+
+        def time_value(I, label="Time", how=""):
+            """(The spot's time at a beam current I.)"""
+            secs = p.seconds(sp, I) if sp is not None else None
+            if secs is not None:
+                value(label, f"{fmt_hm(secs)} at {fmt_A(I)}" + (f" ({how})" if how else "") +
+                      f": done about {hhmm(t + secs)} if it started now")
 
         head = f"Spot {sp.name} ({self.i + 1} of {len(p.spots)})" if sp else p.name
         cal_mm = p.caliper(sp) if sp else None
@@ -1387,13 +1763,21 @@ class PlanRunner:
         elif step == "bias":
             v["title"] = f"{head}: set the stage bias"
             v["hero"] = fmt_kV(sp.bias_kV)
-            if sp.biased:
+            if p.timed:
+                v["text"] = ((f"Set the stage bias supply to {sp.bias_kV:+.2f} kV" if sp.biased else
+                              "Turn the stage bias off (0 V)") +
+                             f" ({p.energy_keV(sp):.1f} keV on the sample). The dose is counted by time at the cup's "
+                             f"current: the stage meter isn't used.")
+            elif sp.biased:
                 v["text"] = (f"Set the stage bias supply to {sp.bias_kV:+.2f} kV ({p.energy_keV(sp):.1f} keV on the "
                              f"sample). The leakage through the meter settles for minutes after a change: the mass "
                              f"scan next gives it time.")
             else:
                 v["text"] = ("Turn the stage bias off (0 V): this spot is counted on the stage current itself "
                              f"({p.energy_keV(sp):.1f} keV on the sample).")
+            if abs(p.ion_keV(sp) - p.beam_energy_keV) > 1e-6:
+                value("Beam at 0 V", f"{p.ion_keV(sp):g} keV (the plan's is {p.beam_energy_keV:g}): set the "
+                                     f"extraction for it", "warn")
             value("Spot", f"{p.spot_mm(sp):.3f} mm across if the lens model holds (M {p.model_m(sp):.3f})")
             button("bias_set", f"Bias at {fmt_kV(sp.bias_kV)}", "primary")
             button("back", "Back")
@@ -1404,8 +1788,12 @@ class PlanRunner:
             v["text"] = (f"With the stage retracted, put the beam on the Faraday cup, run a mass scan and set the "
                          f"magnet to the {species or 'beam'}'s peak." +
                          (" (This spot's beam differs from the plan's: change the source's target if need be.)"
-                          if sp.species and sp.species != p.species else ""))
+                          if sp.species and sp.species != p.species else "") +
+                         (f" Its ions at {p.ion_keV(sp):g} keV with the stage at 0 V."
+                          if abs(p.ion_keV(sp) - p.beam_energy_keV) > 1e-6 else ""))
             cup_value(False)
+            if p.timed and cup_now is not None and cup_now >= floor and not self.beam_parked:
+                time_value(cup_now, "Time")
             button("on_peak", "Magnet on the peak", "primary")
             button("back", "Back")
         elif step == "dark":
@@ -1446,6 +1834,42 @@ class PlanRunner:
                 button("zero_dark", "Use none",
                        tip="Count without subtracting a dark current (it goes in the record)")
                 button("back", "Back")
+        elif step == "insert" and p.timed:
+            v["title"] = f"{head}: insert the stage (counted by time)"
+            v["hero"] = f"Caliper {cal_txt}"
+            if self.beam_parked and self.cup_ref is None:
+                v["text"] = ("Bring the beam back to the peak, onto the cup: its steady reading is the current the "
+                             "clock counts.")
+            elif I_park is not None:
+                v["text"] = (f"Once the cup reading is steady (the current the clock counts), park the beam, lower the "
+                             f"stage to caliper {cal_txt} ({sp.distance_mm:.2f} mm from the edge), then press the "
+                             f"button: the beam goes back to the peak and the clock starts. At the target the beam is "
+                             f"parked by itself.")
+            else:
+                v["text"] = (f"Once the cup reading is steady (the current the clock counts), lower the stage to caliper "
+                             f"{cal_txt} ({sp.distance_mm:.2f} mm from the edge) and press the button as soon as it is "
+                             f"there: the clock starts then. Parking is off, so nothing takes the beam off at the "
+                             f"target: be here then.")
+            cup_value(True)
+            magnet_value()
+            per = ("per aperture area" if p.count_m(sp) == 1.0 and not sp.spot_mm else f"on {p.spot_mm(sp):.3f} mm")
+            value("Target", f"{sp.target_cm2:.3g} cm⁻² {per}" +
+                  (f", {p.atoms(sp)} atoms per ion" if p.atoms(sp) > 1 else ""))
+            if self.cup_ref is not None:
+                time_value(self.cup_ref["I"])
+            elif cup_now is not None and cup_now >= floor and not self.beam_parked:
+                time_value(cup_now, how="the reading now")
+            if self.beam_parked and self.cup_ref is None:
+                unpark_button(tone="primary")
+            elif self.cup_ref is not None:
+                park_button("Park before moving in", "primary")
+            mean_button()
+            label, mag = in_label(f"Stage at {cal_txt}")
+            ready = self.cup_ref is not None
+            button("inserted", label, "primary" if (ready and (self.beam_parked or I_park is None)) else None,
+                   ready and cal_mm is not None, "" if ready else "waiting for a steady cup reading (the rate)",
+                   magnet=mag)
+            button("back", "Back")
         elif step == "insert":
             v["title"] = f"{head}: insert the stage"
             v["hero"] = f"Caliper {cal_txt}"
@@ -1478,6 +1902,64 @@ class PlanRunner:
                    ready and cal_mm is not None, "" if ready else "waiting for a steady cup reading (k needs it)",
                    magnet=mag)
             button("back", "Back")
+        elif step in ("dose", "target") and p.timed:
+            snap = self.rec.snapshot(t)
+            prog, phi = snap.get("dose.progress"), snap.get("dose.fluence_cm2")
+            left, done_s = snap.get("dose.eta_s"), snap.get("dose.beam_s") or 0.0
+            rate = self.rate["I"] if self.rate else None
+            a = self.auto or {}
+            if step == "dose":
+                v["title"] = f"{head}: implanting (counted by time)"
+                v["hero"] = (f"{100 * prog:.1f} %  ·  {fmt_dur(left)} left" if prog is not None else "---")
+                v["text"] = (f"The clock counts the cup's {fmt_A(rate)} (read at {hhmm(self.rate['t'])}) as the beam on "
+                             f"the sample; the stage meter isn't used. " if rate else "") + \
+                    ("At the target the beam is parked by itself." if I_park is not None else
+                     "Parking is off: take the beam off the sample at the target yourself.")
+                if self.beam_parked:
+                    v["text"] = "The beam is parked: the clock is stopped. " + v["text"]
+            elif a.get("state") in ("send", "sent"):
+                v["title"] = f"{head}: target reached"
+                v["hero"] = "Parking the beam …"
+                v["text"] = (f"The beam is being parked by itself (the magnet to {a['amps']:.3f} A, "
+                             f"{p.park_amu:g} amu)" + (f", try {a['tries'] + (a['state'] == 'send')} of {AUTO_TRIES}"
+                                                       if a.get("tries") else "") + ".")
+            elif a.get("state") == "failed":
+                v["title"] = f"{head}: TARGET REACHED"
+                v["hero"] = "PARK THE BEAM NOW"
+                v["text"] = (f"The beam couldn't be parked by itself ({a.get('reason')}): it is still on the sample, "
+                             f"and the clock still counts it.")
+            else:
+                v["title"] = f"{head}: TARGET REACHED"
+                v["hero"] = "TAKE THE BEAM OFF"
+                v["text"] = ("Take the beam off the sample now: the clock counts until you do. " +
+                             ("Retract for the closing cup reading (press as you start), or say it is parked."
+                              if p.closing_check else "Say when it is parked."))
+            value("Rate", f"{fmt_A(rate)} (the cup at {hhmm(self.rate['t'])})" if rate else "---")
+            total = None if left is None else done_s + left
+            value("Beam time", f"{fmt_dur(done_s)} of {fmt_dur(total)}" if total is not None else fmt_dur(done_s))
+            if step == "dose" and left is not None:
+                value("Ends", f"{hms(t + left)}" if (self.rec.s.state == "running" and not self.beam_parked) else
+                      "when the beam is back on the peak (stopped now)")
+            value("Fluence", f"{phi:.4g} of {sp.target_cm2:.4g} cm⁻²" if phi is not None else "---")
+            magnet_value()
+            if step == "dose":
+                if self.beam_parked:
+                    unpark_button("Back to the peak: carry on", "primary")
+                else:
+                    button("recalibrate", "Measure the cup again", "primary" if self.prompt else None,
+                           tip="Park, retract, read the cup on the peak and go back in: the clock carries on at the "
+                               "new reading, and the stretch before is bracketed by the two")
+                    if self.prompt:
+                        button("snooze", "Later (5 min)")
+                    park_button("Park", tip="Stops the clock until Back to the peak")
+            elif a.get("state") not in ("send", "sent"):
+                if I_park is not None:
+                    park_button(tone="primary")
+                elif p.closing_check:
+                    button("retracting", "Retracting now (closing check)", "primary")
+                button("parked", "Beam parked", None if (I_park is not None or p.closing_check) else "primary",
+                       tip="The beam was taken off the sample another way: the dose ends now")
+            button("abort_spot", "Abort spot", "danger")
         elif step in ("dose", "target"):
             snap = self.rec.snapshot(t)
             prog, phi = snap.get("dose.progress"), snap.get("dose.fluence_cm2")
@@ -1530,9 +2012,16 @@ class PlanRunner:
                 button("parked", "Beam parked", None if p.closing_check else "primary")
             button("abort_spot", "Abort spot", "danger")
         elif step == "recal_retract":
-            v["title"] = f"{head}: measure k again (1 of 3)"
+            what = "the cup" if p.timed else "k"
+            v["title"] = f"{head}: measure {what} again (1 of 3)"
             v["hero"] = "Retract ↑"
-            if I_park is not None:
+            if p.timed and I_park is not None:
+                v["text"] = "Park the beam: the clock stops. Then raise the stage all the way."
+                park_button("Park, then retract", "primary")
+            elif p.timed:
+                v["text"] = "Press the button as you start to retract: the clock stops. Then raise the stage all the way."
+                button("retracting", "Retracting now", "primary")
+            elif I_park is not None:
                 v["text"] = ("Park the beam: the dose pauses and the stage's reading just before is kept. Then raise "
                              "the stage all the way.")
                 park_button("Park, then retract", "primary")
@@ -1542,9 +2031,13 @@ class PlanRunner:
                 button("retracting", "Retracting now", "primary")
             button("cancel", "Cancel")
         elif step in ("recal_out", "close_out"):
-            v["title"] = f"{head}: " + ("measure k again (2 of 3)" if step == "recal_out" else "closing check (1 of 2)")
+            v["title"] = f"{head}: " + (f"measure {'the cup' if p.timed else 'k'} again (2 of 3)" if step == "recal_out"
+                                        else "closing check (1 of 2)")
             v["hero"] = "Retract fully ↑"
             v["text"] = "Raise the stage all the way, clear of the beam, so the beam goes on to the Faraday cup."
+            if step == "close_out" and p.timed:
+                v["text"] += (" The beam then goes back to the peak for the cup's closing reading: the rate at the "
+                              "end, which brackets the dose with the rate it was counted at.")
             magnet_value()
             if self.beam_parked and peak_sp is not None:
                 button("retracted", "Stage retracted: back to the peak", "primary", magnet=peak_sp)
@@ -1552,6 +2045,27 @@ class PlanRunner:
                 button("retracted", "Stage retracted", "primary")
             if step == "close_out":
                 button("skip_check", "Skip the check")
+        elif step == "recal_insert" and p.timed:
+            v["title"] = f"{head}: measure the cup again (3 of 3)"
+            v["hero"] = f"Caliper {cal_txt}"
+            v["text"] = ("Once the cup reading is steady (the new rate), " +
+                         ("park the beam, " if I_park is not None else "") +
+                         f"lower the stage back to caliper {cal_txt} and press the button as soon as it is there: "
+                         f"the clock carries on at the new reading.")
+            cup_value(True)
+            magnet_value()
+            rate = self.rate["I"] if self.rate else None
+            if rate:
+                value("Rate so far", f"{fmt_A(rate)} (the cup at {hhmm(self.rate['t'])})")
+            if self.cup_ref is not None and rate:
+                value("Change", f"{100 * (self.cup_ref['I'] / rate - 1):+.1f} %")
+            if self.cup_ref is not None:
+                park_button("Park before moving in", "primary")
+            mean_button()
+            label, mag = in_label(f"Stage at {cal_txt}")
+            button("inserted", label, "primary" if (self.beam_parked or I_park is None) else None,
+                   self.cup_ref is not None, "" if self.cup_ref is not None else "waiting for a steady cup reading",
+                   magnet=mag)
         elif step == "recal_insert":
             v["title"] = f"{head}: measure k again (3 of 3)"
             v["hero"] = f"Caliper {cal_txt}"
@@ -1576,6 +2090,9 @@ class PlanRunner:
             v["text"] = "The closing reading is taken once the cup is steady; the spot's record is written then."
             cup_value(True)
             magnet_value()
+            if p.timed and self.rate:
+                value("Counted at", f"{fmt_A(self.rate['I'])} (the cup at {hhmm(self.rate['t'])})")
+            mean_button()
             button("skip_check", "Skip the check")
         elif step == "done":
             done = sum(1 for s in p.spots if s.status == "done")
@@ -1588,7 +2105,10 @@ class PlanRunner:
             v["hero"] = f"Caliper {cal_txt}"
             v["text"] = (f"The stage meter service restarted while spot {sp.name} was being implanted; its dose is "
                          f"paused. If the stage is still at caliper {cal_txt}, carry on."
-                         + (" You will be asked to measure k again." if sp.biased else ""))
+                         + (" The clock starts again (the time the service was down is in the record, not counted)."
+                            if p.timed else " You will be asked to measure k again." if sp.biased else ""))
+            if self.beam_parked:
+                v["text"] += " The beam is parked: Back to the peak carries on after that."
             button("still_there", "Stage still there: carry on", "primary", self.rec.active)
             button("abort_spot", "Abort spot", "danger")
         dosing = sp is not None and self.rec.active and sp.record_id == self.rec.s.record_id
@@ -1606,26 +2126,42 @@ class PlanRunner:
         p, sp = self.plan, self.spot
         view = self.view(t)
         spots = []
+        times = self.spot_times(t)
         if p is not None:
             for s in p.spots:
                 cal = p.caliper(s)
+                tm = times.get(s.name) or {}
                 spots.append({"name": s.name, "distance_mm": s.distance_mm, "caliper_mm": cal, "bias_kV": s.bias_kV,
                               "energy_keV": p.energy_keV(s), "spot_mm": p.spot_mm(s), "model_m": p.model_m(s),
                               "footprint_mm": p.footprint_mm(s), "count_m": p.count_m(s), "target_cm2": s.target_cm2,
                               "status": s.status, "passes": s.passes, "notes": s.notes, "species": s.species,
+                              "atoms_per_ion": p.atoms(s), "ion_keV": p.ion_keV(s), "expected_nA": s.expected_nA,
                               "fluence_cm2": s.result.get("fluence_cm2"),
                               "closing_check_pct": s.result.get("closing_check_pct"),
-                              "k": s.result.get("k") or [], "record_id": s.record_id})
+                              "k": s.result.get("k") or [], "record_id": s.record_id,
+                              "time_s": _whole(tm.get("s")), "left_s": _whole(tm.get("left")),
+                              "dosing": bool(s is sp and self._dosing()),
+                              "time_nA": None if tm.get("I") is None else tm["I"] * 1e9, "time_how": tm.get("how", "")})
+        todo = [times[s.name]["left"] for s in p.spots if s.status in ("pending", "active")] if p else []
+        mine = times.get(sp.name) if (sp is not None and self._dosing()) else None
         attention = bool(self.running and (self.prompt or self.attention))
+        what = "the cup" if self.timed else "k"
         return {
             "loaded": p is not None, "name": p.name if p else "", "running": self.running, "step": self.step,
             "spot_index": self.i, "spot": sp.name if sp else "", "mode": self.mode,
+            "count_by": p.count_by if p else "",
             "title": view["title"], "hero": view["hero"], "text": view["text"], "values": view["values"],
             "buttons": view["buttons"], "input": view["input"], "prompt": self.prompt if self.running else "",
             "attention_text": self.attention if self.running else "", "stat_attention": 1.0 if attention else 0.0,
             "stat_recalibrate": 1.0 if (self.running and self.prompt) else 0.0,
-            "recalibrate_message": (f"Spot plan '{p.name}', spot {sp.name}: measure k again in the Stage Meter panel "
-                                    f"- {self.prompt}") if (self.running and self.prompt and p and sp) else "",
+            "recalibrate_message": (f"Spot plan '{p.name}', spot {sp.name}: measure {what} again in the Stage Meter "
+                                    f"panel - {self.prompt}") if (self.running and self.prompt and p and sp) else "",
+            "time_left_s": sum(x for x in todo if x is not None) if todo else None,
+            "time_unknown": sum(1 for x in todo if x is None),
+            "progress": mine.get("progress") if mine else None,
+            "dose_left_s": mine.get("left") if mine else None, "dose_time_s": mine.get("s") if mine else None,
+            "dose_done_s": mine.get("done_s") if mine else None,
+            "auto_park": (self.auto or {}).get("state", "") if self.running else "",
             "stage": self.stage, "stage_at": p.spots[self.stage_at].name if (p and self.stage_at is not None and
                                                                              self.stage_at < len(p.spots)) else "",
             "bias_kV": self.bias_kV, "beam_parked": self.beam_parked,
@@ -1653,7 +2189,8 @@ class PlanRunner:
                  "stage_at": self.stage_at, "bias_kV": self.bias_kV, "bias_t": self.bias_t,
                  "beam_parked": self.beam_parked, "dark": self.dark, "darks": self.darks, "cal": self.cal,
                  "end": self.end, "edge_full": self.edge_full, "notes": self.notes, "cups": self.cups,
-                 "prompt": self.prompt, "peak": self.peak, "saved": self.clock()}
+                 "prompt": self.prompt, "peak": self.peak, "rate": self.rate, "last_cup": self.last_cup,
+                 "saved": self.clock()}
         try:
             os.makedirs(os.path.dirname(self.path), exist_ok=True)
             tmp = self.path + ".tmp"
@@ -1682,10 +2219,11 @@ class PlanRunner:
             return
         self.plan_warnings = st.get("warnings") or []
         for key in ("i", "stage", "stage_at", "bias_kV", "bias_t", "beam_parked", "dark", "cal", "end", "edge_full",
-                    "notes", "cups", "prompt", "peak"):
+                    "notes", "cups", "prompt", "peak", "rate"):
             if key in st:
                 setattr(self, key, st[key])
         self.darks = st.get("darks") or []
+        self.last_cup = dict(st.get("last_cup") or {})
         self.notes, self.cups = list(self.notes or []), list(self.cups or [])
         step = st.get("step") or "idle"
         self.running = bool(st.get("running")) and self.plan is not None
@@ -1695,7 +2233,15 @@ class PlanRunner:
         sp = self.spot
         dosing = step in ("dose", "recal_retract", "recal_out", "recal_insert", "target", "close_out", "close_fc",
                           "interrupted")
-        if dosing and sp is not None and self.rec.active and self.rec.s.record_id == sp.record_id:
+        mine = dosing and sp is not None and self.rec.active and self.rec.s.record_id == sp.record_id
+        if mine and self.rec.s.timed and self.rec.s.state == "running" and step in ("dose", "target",
+                                                                                  "recal_retract"):
+            self.step = step                    # (a short restart: the recorder's clock carried on through it)
+            self.attention = ("the service restarted: the time it was down was counted, the beam taken as still on "
+                              "the spot - check that it is")
+        elif mine and self.rec.s.timed and step in ("recal_out", "recal_insert", "close_out", "close_fc"):
+            self.step = step                    # (the clock was stopped for these: carry on with the step)
+        elif mine:
             self.step = "interrupted"
         elif dosing and sp is not None:
             sp.status = "pending"

@@ -11,6 +11,7 @@ Help: docs/panels/stage-meter.md ("Spot plans").
 Written with Claude (Anthropic), December 2026.
 """
 import json
+import math
 import os
 import time
 
@@ -18,11 +19,11 @@ from PyQt6.QtCore import QPointF, QRectF, QSize, Qt
 from PyQt6.QtGui import QBrush, QColor, QFont, QPainter, QPen
 from PyQt6.QtWidgets import (QAbstractItemView, QCheckBox, QComboBox, QDialog, QDialogButtonBox, QDoubleSpinBox,
                              QFileDialog, QFormLayout, QGridLayout, QGroupBox, QHBoxLayout, QHeaderView, QLabel,
-                             QLineEdit, QMessageBox, QPushButton, QSpinBox, QTableWidget, QTableWidgetItem,
-                             QVBoxLayout, QWidget)
+                             QLineEdit, QMessageBox, QProgressBar, QPushButton, QSpinBox, QTableWidget,
+                             QTableWidgetItem, QVBoxLayout, QWidget)
 
-from src.core.dose_plan import PlanError, check_plan, magnification
-from src.core.dose_recorder import FLUENCE_DIR
+from src.core.dose_plan import PlanError, check_plan, fmt_dur, fmt_hm, magnification
+from src.core.dose_recorder import E_CHARGE, FLUENCE_DIR
 from src.core.paths import CONFIG_DIR
 from src.gui import theme
 from src.gui.style import chip, set_ink, set_role, set_tone
@@ -353,6 +354,11 @@ class PlanSection:
         set_role(self.lbl_hero, "readout-lg")
         self.lbl_hero.setAlignment(Qt.AlignmentFlag.AlignCenter)
         card.addWidget(self.lbl_hero)
+        self.bar = QProgressBar()                   # (the dose under way: done, and the time left)
+        self.bar.setRange(0, 1000)
+        self.bar.setTextVisible(True)
+        self.bar.setVisible(False)
+        card.addWidget(self.bar)
         self.lbl_text = QLabel("")
         self.lbl_text.setWordWrap(True)
         card.addWidget(self.lbl_text)
@@ -417,9 +423,9 @@ class PlanSection:
         srow.addWidget(self.btn_stage_out)
         lay.addWidget(self.stage_row)
 
-        self.tbl = QTableWidget(0, 8)
+        self.tbl = QTableWidget(0, 9)
         self.tbl.setHorizontalHeaderLabels(["Spot", "Edge→ (mm)", "Caliper (mm)", "Bias (kV)", "keV", "Ø (mm)",
-                                            "Target (cm⁻²)", "Done"])
+                                            "Target (cm⁻²)", "Time", "Done"])
         header = self.tbl.horizontalHeader()
         header.setSectionResizeMode(QHeaderView.ResizeMode.ResizeToContents)
         header.setStretchLastSection(True)
@@ -429,8 +435,10 @@ class PlanSection:
         self.tbl.setMinimumHeight(110)
         self.tbl.setMaximumHeight(260)
         self.tbl.setToolTip("The plan's spots, highest on the sample first. Edge→: the spot's centre from the edge "
-                            "reference; Ø: its expected diameter (the lens model at its bias); Done: the fluence "
-                            "logged, and the closing check (the count against the cup on the way out)")
+                            "reference; Ø: its expected diameter (the lens model at its bias); Time: the beam time it "
+                            "takes at its beam's latest cup reading (≈, or the plan's guess, ~), what is left of the "
+                            "one under way, or what a spot done took; Done: the fluence logged, and the closing check "
+                            "(the count against the cup on the way out)")
         lay.addWidget(self.tbl)
         self.lbl_notes = QLabel("")
         self.lbl_notes.setWordWrap(True)
@@ -528,25 +536,54 @@ class PlanSection:
                                  if smp else "")
         self._refresh_spots(spots, d)
         notes = []
+        if loaded:
+            notes.append(self.time_left_text(d))
         if loaded and not running:
             edge = d.get(f"{PLAN}.edge_caliper_mm")
             notes.append(f"Edge reference: caliper {edge:.2f} mm ({d.get(f'{PLAN}.edge_note') or 'typed in'})"
                          if edge is not None else "No edge reference yet: the plan starts by finding it.")
-            if d.get(f"{PLAN}.area_basis") == "aperture":
+            if d.get(f"{PLAN}.count_by") == "time":
+                notes.append("Counted by time: each dose is the beam time at the cup's current read on the peak just "
+                             "before the stage goes in; the beam is parked by itself at each spot's target.")
+            elif d.get(f"{PLAN}.area_basis") == "aperture":
                 notes.append("Fluence counted per aperture area (M = 1): at least the target on each spot whatever "
                              "M is; the fluence on a spot is the count / M², once M is measured.")
             notes += [f"⚠ {w}" for w in (d.get(f"{PLAN}.warnings") or [])]
+        notes = [n for n in notes if n]
         self.lbl_notes.setText("\n".join(notes))
         self.lbl_notes.setVisible(bool(notes))
+
+    @staticmethod
+    def time_left_text(d) -> str:
+        """The beam time the spots still to do take, as far as it can be worked out."""
+        left, unknown = d.get(f"{PLAN}.time_left_s"), d.get(f"{PLAN}.time_unknown") or 0
+        spots = f"{unknown} spot{'s' if unknown > 1 else ''}"
+        if left:
+            return (f"Beam time still to do: ≈ {fmt_hm(left)}" +
+                    (f" + {spots} with no current known yet (read on the cup)" if unknown else "") +
+                    " (the stage moves and the tuning on top).")
+        if unknown:
+            return f"Beam time still to do: not known yet ({spots} with no current known: read on the cup)."
+        return ""
 
     def _refresh_card(self, d, flash):
         self.lbl_title.setText(d.get(f"{PLAN}.title") or "")
         self.lbl_hero.setText(d.get(f"{PLAN}.hero") or "")
         self.lbl_text.setText(d.get(f"{PLAN}.text") or "")
+        progress = d.get(f"{PLAN}.progress")
+        shown = progress is not None and d.get(f"{PLAN}.step") in ("dose", "target")
+        self.bar.setVisible(shown)
+        if shown:
+            left = d.get(f"{PLAN}.dose_left_s")
+            self.bar.setValue(int(1000 * min(1.0, max(0.0, progress))))
+            self.bar.setFormat(f"{100 * progress:.1f} %" + (f"  ·  {fmt_dur(left)} left of "
+                                                            f"{fmt_dur(d.get(f'{PLAN}.dose_time_s'))}"
+                                                            if left is not None else ""))
         prompt = d.get(f"{PLAN}.prompt") or ""
         self.chip_prompt.setVisible(bool(prompt))
         if prompt:
-            self.chip_prompt.setText(f"MEASURE k AGAIN: {prompt}")
+            what = "THE CUP" if d.get(f"{PLAN}.count_by") == "time" else "k"
+            self.chip_prompt.setText(f"MEASURE {what} AGAIN: {prompt}")
             set_tone(self.chip_prompt, "fault" if flash else "warn")
         attention = d.get(f"{PLAN}.attention_text") or ""
         self.lbl_attention.setVisible(bool(attention))
@@ -606,12 +643,15 @@ class PlanSection:
                 done = (f"{float(phi):.3g}" if phi not in (None, "") else "done") + \
                        (f" ({cc:+.1f} %)" if isinstance(cc, (int, float)) else "")
             name = s.get("name", "") + (f" · {s['species']}" if s.get("species") else "")
+            time_text, time_tip = self.time_cell(s, s.get("name") == current and status == "active")
             values = [name, f"{s.get('distance_mm', 0):.2f}",
                       "" if s.get("caliper_mm") is None else f"{s['caliper_mm']:.2f}", f"{s.get('bias_kV', 0):+.1f}",
                       f"{s.get('energy_keV', 0):.1f}", f"{s.get('spot_mm', 0):.2f}", f"{s.get('target_cm2', 0):.3g}",
-                      done + (f" · swept {s['passes']}×" if s.get("passes") else "")]
+                      time_text, done + (f" · swept {s['passes']}×" if s.get("passes") else "")]
             for c, v in enumerate(values):
                 item = QTableWidgetItem(v)
+                if c == 7 and time_tip:
+                    item.setToolTip(time_tip)
                 if s.get("name") == current and status == "active":
                     item.setForeground(theme.color("accent"))
                 elif status in ("aborted",):
@@ -619,6 +659,26 @@ class PlanSection:
                 elif status in ("skipped",):
                     item.setForeground(theme.color("text_faint"))
                 self.tbl.setItem(r, c, item)
+
+    @staticmethod
+    def time_cell(s: dict, under_way: bool) -> tuple:
+        """(text, tooltip) for a spot's Time: what it took (done), what is left (under way), or what it will take
+        at its beam's latest cup reading (≈) or the plan's guess for it (~); '?' if neither is known."""
+        status, secs, left = s.get("status"), s.get("time_s"), s.get("left_s")
+        nA, how = s.get("time_nA"), s.get("time_how") or ""
+        if status == "done":
+            return (fmt_dur(secs), "the beam time it took") if secs is not None else ("", "")
+        if status in ("skipped", "aborted"):
+            return "", ""
+        if under_way and left is not None:
+            return f"{fmt_dur(left)} left", (f"of {fmt_dur(secs)}" if secs is not None else "") + \
+                (f" at {nA:.4g} nA" if nA else "")
+        if under_way and s.get("dosing"):
+            return "…", "its dose is under way: the time left shows once its rate is known"
+        if secs is None:
+            return "?", "no current known for its beam yet: read it on the cup, or give the plan an expected current"
+        mark = "~" if how == "the plan's guess" else "≈"
+        return f"{mark}{fmt_hm(secs)}", f"at {nA:.4g} nA ({how})" if nA else how
 
     def show_window(self):
         if self.window is None:
@@ -706,9 +766,16 @@ class LadderDialog(QDialog):
 class PlanDialog(QDialog):
     """Make or change the spot plan. result_plan: the plan to send (a dict), once accepted."""
 
-    COLS = ["Spot", "Edge→ (mm)", "Bias (kV)", "Target (cm⁻²)", "Ø given (mm)", "Notes", "Beam", "amu",
-            "Caliper (mm)", "keV", "Ø model (mm)", "Status"]
-    FIRST_WORKED = 8                    # (the columns from here on are worked out, not typed)
+    COLS = ["Spot", "Edge→ (mm)", "Bias (kV)", "Target (cm⁻²)", "Ø given (mm)", "Notes", "Beam", "amu", "Atoms",
+            "keV at 0 V", "Expect (nA)", "Caliper (mm)", "keV", "Ø model (mm)", "Time", "Status"]
+    FIRST_WORKED = 11                   # (the columns from here on are worked out, not typed)
+    TIPS = {"Beam": "The spot's own beam, if not the plan's species", "amu": "Its beam's mass (for the park current)",
+            "Atoms": "Atoms counted per ion of its beam, if not the plan's (2 for Cr₂⁻, 3 for O₃⁻): the target is "
+                     "in those atoms per cm²",
+            "keV at 0 V": "Its ions' energy with the stage at 0 V, if not the plan's (another extraction voltage)",
+            "Expect (nA)": "The cup current expected on its peak: its time is worked out from this until its beam "
+                           "is read on the cup",
+            "Time": "The beam time to its target at the current expected (the dose's own rate decides in the end)"}
 
     def __init__(self, parent, definition=None, progress=(), mass_offset=None, running=False):
         super().__init__(parent)
@@ -748,6 +815,14 @@ class PlanDialog(QDialog):
         self.cb_basis.setToolTip("A positive bias shrinks the spot by an M not yet measured. Counting per aperture "
                                  "area gives each spot at least its target whatever M turns out to be; the fluence on "
                                  "the spot is then the count / M² (the log keeps the count at M = 1 for either)")
+        self.cb_count = QComboBox()
+        self.cb_count.addItem("the stage meter's current", "meter")
+        self.cb_count.addItem("time at the cup's current: the beam parked by itself at the end", "time")
+        self.cb_count.setToolTip("Time: for a sample that carries no current to the stage (sapphire) or a meter not "
+                                 "to be trusted. Each dose is the beam time at the cup's steady reading on the peak "
+                                 "just before the stage goes in, and the beam is parked by itself at the target "
+                                 "(parking must be on). Measure the cup again whenever you like: the clock carries on "
+                                 "at the new reading")
         left.addRow("Name", self.ed_name)
         left.addRow("Species", self.ed_species)
         left.addRow("Mass", self.sp_mass)
@@ -755,6 +830,7 @@ class PlanDialog(QDialog):
         left.addRow("Aperture", ap)
         left.addRow("Beam at 0 V", self.sp_energy)
         left.addRow("Fluence per", self.cb_basis)
+        left.addRow("Count the dose by", self.cb_count)
 
         self.ed_edge = QLineEdit()
         self.ed_edge.setPlaceholderText("empty: find it first (half the cup's current)")
@@ -790,8 +866,9 @@ class PlanDialog(QDialog):
         right.addRow("", self.cb_inwards)
         right.addRow("", park)
         right.addRow("Mass cal. I_off", self.sp_offset)
-        right.addRow("Measure k again at", self.sp_drift)
-        right.addRow("... or every", self.sp_recal)
+        self.lbl_drift, self.lbl_recal = QLabel("Measure k again at"), QLabel("... or every")
+        right.addRow(self.lbl_drift, self.sp_drift)
+        right.addRow(self.lbl_recal, self.sp_recal)
         right.addRow("", self.cb_closing)
         right.addRow("Dark averaged over", self.sp_dark)
         left.addRow("Sample (W × H)", size)
@@ -802,6 +879,9 @@ class PlanDialog(QDialog):
         lay.addLayout(middle, 1)
         self.tbl = QTableWidget(0, len(self.COLS))
         self.tbl.setHorizontalHeaderLabels(self.COLS)
+        for c, name in enumerate(self.COLS):
+            if name in self.TIPS:
+                self.tbl.horizontalHeaderItem(c).setToolTip(self.TIPS[name])
         self.tbl.horizontalHeader().setSectionResizeMode(QHeaderView.ResizeMode.ResizeToContents)
         self.tbl.horizontalHeader().setSectionResizeMode(5, QHeaderView.ResizeMode.Interactive)
         self.tbl.setColumnWidth(5, 220)                     # (notes run long: the whole note is in its tooltip)
@@ -828,6 +908,9 @@ class PlanDialog(QDialog):
         set_role(self.lbl_loaded, "caption")
         self.lbl_loaded.setVisible(False)
         lay.addWidget(self.lbl_loaded)
+        self.lbl_time = QLabel("")
+        set_role(self.lbl_time, "caption")
+        lay.addWidget(self.lbl_time)
         self.lbl_warn = QLabel("")
         self.lbl_warn.setWordWrap(True)
         set_role(self.lbl_warn, "warning")
@@ -853,12 +936,28 @@ class PlanDialog(QDialog):
         lay.addLayout(bottom)
 
         self.set_plan(definition or self.default_plan(mass_offset))
-        for w in (self.sp_energy, self.sp_aperture, self.sp_charge, self.sp_w, self.sp_h, self.sp_bx, self.sp_reach):
+        for w in (self.sp_energy, self.sp_aperture, self.sp_charge, self.sp_w, self.sp_h, self.sp_bx, self.sp_reach,
+                  self.sp_atoms):
             w.valueChanged.connect(lambda _: self.recompute())
         self.ed_edge.textChanged.connect(lambda _: self.recompute())
         self.cb_inwards.toggled.connect(lambda _: self.recompute())
+        self.cb_basis.currentIndexChanged.connect(lambda _: self.recompute())
+        self.cb_count.currentIndexChanged.connect(lambda _: self._count_changed())
+        self._count_changed()
+        self.cb_shape.currentIndexChanged.connect(lambda _: self.recompute())
         self.cb_park.toggled.connect(lambda on: self.sp_park.setEnabled(on))
         self.tbl.itemChanged.connect(lambda _: self.recompute())
+
+    def _count_changed(self):
+        """Counted by time there is no k and no dark: what is asked again is the cup."""
+        timed = self.cb_count.currentData() == "time"
+        self.sp_drift.setEnabled(not timed)
+        self.sp_dark.setEnabled(not timed)
+        self.lbl_recal.setText("Ask for the cup again every" if timed else "... or every")
+        self.sp_recal.setToolTip("Ask for the cup to be read again (the stage out and back) after this long: 0, "
+                                 "never (it can be read again whenever you like)" if timed else
+                                 "Ask for k again after this long (0: on drift alone)")
+        self.recompute()
 
     @staticmethod
     def _spin(lo, hi, decimals, suffix="", tip=""):
@@ -891,6 +990,7 @@ class PlanDialog(QDialog):
         self.cb_shape.setCurrentText(p.get("shape") or "round")
         self.sp_energy.setValue(float(p.get("beam_energy_keV") or 28.0))
         self.cb_basis.setCurrentIndex(1 if p.get("area_basis") == "model" else 0)
+        self.cb_count.setCurrentIndex(1 if p.get("count_by") == "time" else 0)
         self.ed_edge.setText(_fmt(p.get("edge_caliper_mm")))         # (a number, or the text typed: plan()'s)
         self.cb_inwards.setChecked(int(p.get("caliper_inwards", 1) or 1) > 0)
         park = p.get("park_amu")
@@ -920,13 +1020,15 @@ class PlanDialog(QDialog):
             cell = lambda c: (self.tbl.item(r, c).text().strip() if self.tbl.item(r, c) else "")
             spots.append({"name": cell(0), "distance_mm": cell(1), "bias_kV": cell(2) or 0, "target_cm2": cell(3),
                           "spot_mm": cell(4) or None, "notes": cell(5), "species": cell(6),
-                          "mass_amu": cell(7) or None})
+                          "mass_amu": cell(7) or None, "atoms_per_ion": cell(8) or None, "beam_keV": cell(9) or None,
+                          "expected_nA": cell(10) or None})
         edge = self.ed_edge.text().strip()
         return {"name": self.ed_name.text().strip(), "species": self.ed_species.text().strip(),
                 "mass_amu": self.sp_mass.value(), "atoms_per_ion": self.sp_atoms.value(),
                 "charge_per_ion": self.sp_charge.value(), "aperture_mm": self.sp_aperture.value(),
                 "shape": self.cb_shape.currentText(), "beam_energy_keV": self.sp_energy.value(),
-                "area_basis": self.cb_basis.currentData(), "edge_caliper_mm": edge or None,
+                "area_basis": self.cb_basis.currentData(), "count_by": self.cb_count.currentData(),
+                "edge_caliper_mm": edge or None,
                 "caliper_inwards": 1 if self.cb_inwards.isChecked() else -1,
                 "park_amu": self.sp_park.value() if self.cb_park.isChecked() else None,
                 "mass_offset_A": self.sp_offset.value(), "drift_pct": self.sp_drift.value(),
@@ -956,7 +1058,8 @@ class PlanDialog(QDialog):
         notes.setToolTip(notes.text())
         self.tbl.setItem(r, 5, notes)
         self.tbl.setItem(r, 6, QTableWidgetItem(str(s.get("species") or "")))
-        self.tbl.setItem(r, 7, QTableWidgetItem(_fmt(s.get("mass_amu"))))
+        for c, key in ((7, "mass_amu"), (8, "atoms_per_ion"), (9, "beam_keV"), (10, "expected_nA")):
+            self.tbl.setItem(r, c, QTableWidgetItem(_fmt(s.get(key))))
         for c in range(self.FIRST_WORKED, len(self.COLS)):
             self.tbl.setItem(r, c, _num_item(None, editable=False))
         self._filling = was
@@ -1019,23 +1122,44 @@ class PlanDialog(QDialog):
             except ValueError:
                 edge = None
             inwards = 1 if self.cb_inwards.isChecked() else -1
+            ap, charge = self.sp_aperture.value(), self.sp_charge.value()
+            total, unknown = 0.0, 0
             for r in range(self.tbl.rowCount()):
                 cell = lambda c: (self.tbl.item(r, c).text().strip() if self.tbl.item(r, c) else "")
+                secs = None
                 try:
                     d, bias = float(cell(1)), float(cell(2) or 0)
                     given = float(cell(4)) if cell(4) else None
-                    m = given / self.sp_aperture.value() if given else magnification(bias, self.sp_energy.value(),
-                                                                                    self.sp_charge.value())
-                    values = ["" if edge is None else f"{edge + inwards * d:.2f}",
-                              f"{self.sp_energy.value() + self.sp_charge.value() * bias:.1f}",
-                              f"{self.sp_aperture.value() * m:.3f}"]
+                    e0 = float(cell(9)) if cell(9) else self.sp_energy.value()
+                    m = given / ap if given else magnification(bias, e0, charge)
+                    values = ["" if edge is None else f"{edge + inwards * d:.2f}", f"{e0 + charge * bias:.1f}",
+                              f"{ap * m:.3f}"]
+                    try:
+                        nA = float(cell(10)) if cell(10) else None
+                        atoms = int(float(cell(8))) if cell(8) else self.sp_atoms.value()
+                        mc = m if (given or self.cb_basis.currentData() == "model") else 1.0
+                        d_cm = ap * mc / 10.0
+                        area = d_cm * d_cm if self.cb_shape.currentText() == "square" else math.pi * d_cm * d_cm / 4
+                        if nA and nA > 0 and atoms > 0:
+                            secs = float(cell(3)) * area * charge * E_CHARGE / (atoms * nA * 1e-9)
+                    except (TypeError, ValueError, ZeroDivisionError):
+                        secs = None
+                    values.append("" if secs is None else fmt_hm(secs))
                 except (TypeError, ValueError):
-                    values = ["", "", ""]
+                    values = ["", "", "", ""]
                 status = self.status.get(cell(0), "") or "new"
+                if status in ("pending", "new", "active", ""):
+                    if secs is None:
+                        unknown += 1
+                    else:
+                        total += secs
                 values.append("under way" if status == "active" else status)
-                for c, v in zip(range(self.FIRST_WORKED, self.FIRST_WORKED + 4), values):
+                for c, v in zip(range(self.FIRST_WORKED, self.FIRST_WORKED + 5), values):
                     self.tbl.setItem(r, c, _num_item(None, editable=False))
                     self.tbl.item(r, c).setText(v)
+            self.lbl_time.setText(f"Beam time of the spots to do, at the currents expected: ≈ {fmt_hm(total)}" +
+                                  (f" + {unknown} with none expected" if unknown else "") +
+                                  " (the stage moves and the tuning on top)" if (total or unknown) else "")
         finally:
             self._filling = False
         try:
